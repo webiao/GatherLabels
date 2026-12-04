@@ -25,6 +25,9 @@ local DEFAULTS = {
   hideAbove = false,  -- hide nodes your gathering skill is too low for
   hideGrey = false,   -- hide nodes that no longer give skill-ups (grey)
   tracker = true,     -- show the gathering session panel
+  trackerCompact = false,
+  trackerAutoPause = true,
+  chatLootValue = false, -- print gathered loot value & session total in chat
   worldMark = true,   -- sparkle in the world on the node the arrow points to
   autoShine = false,  -- sparkle the nearest node in range by itself
   shineRange = 50,    -- yards: the sparkle shows only on nodes closer than this (1.8.0)
@@ -723,7 +726,14 @@ local function RecordNodeAtPlayer(name, category)
   return continent, x, y
 end
 
-local pending, lastGather
+local pending, pendingSkin, lastGather
+
+local function IsSkinningSpell(spellID, spellName)
+  if spellID == 8613 then return true end
+  if type(spellName) ~= "string" or spellName == "" then return false end
+  local localSkin = SpellName(8613)
+  return spellName == "Skinning" or (localSkin and spellName == localSkin)
+end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
@@ -736,6 +746,9 @@ events:RegisterEvent("LOOT_READY")
 events:RegisterEvent("LOOT_OPENED")
 if not pcall(events.RegisterUnitEvent, events, "UNIT_SPELLCAST_FAILED", "player") then
   events:RegisterEvent("UNIT_SPELLCAST_FAILED")
+end
+if not pcall(events.RegisterUnitEvent, events, "UNIT_SPELLCAST_INTERRUPTED", "player") then
+  events:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
 end
 events:RegisterEvent("UI_ERROR_MESSAGE")
 events:SetScript("OnEvent", function(_, event, ...)
@@ -755,47 +768,98 @@ events:SetScript("OnEvent", function(_, event, ...)
     local unit, target, castGUID, spellID = ...
     if unit ~= "player" or not ns.db then return end
     pcall(function()
+      local spellName = SpellName(spellID) or ""
+      if IsSkinningSpell(spellID, spellName) then
+        pendingSkin = { guid = castGUID, time = GetTime() }
+        if ns.OnGatherStarted then ns.OnGatherStarted("skin") else ns.lastGatherCastTime = GetTime() end
+        return
+      end
       if not Readable(target) then return end
       target = ns.Canon(target)
-      local category = GATHER_SPELLS[SpellName(spellID) or ""]
+      local category = GATHER_SPELLS[spellName]
       if category == "treasure" and ns.Category(target) ~= "treasure" then category = nil end
       if category and type(target) == "string" and target ~= "" then
-        pending = { guid = castGUID, name = target, category = category }
+        pending = { guid = castGUID, name = target, category = category, time = GetTime() }
+        if ns.OnGatherStarted then ns.OnGatherStarted(category) else ns.lastGatherCastTime = GetTime() end
       end
     end)
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     local unit, castGUID = ...
-    if unit ~= "player" or not pending then return end
-    local ok, same = pcall(function() return castGUID == pending.guid end)
-    if not ok or not same then return end
-    local name, category = pending.name, pending.category
-    pending = nil
-    local continent, x, y = RecordNodeAtPlayer(name, category)
-    lastGather = { name = name, time = GetTime() }
-    if ns.OnGathered then ns.OnGathered(name, continent, x, y) end
+    if unit ~= "player" then return end
+    if pending then
+      local ok, same = pcall(function() return castGUID == pending.guid end)
+      if ok and same then
+        local name, category, alreadyLooted = pending.name, pending.category, pending.looted
+        pending = nil
+        local continent, x, y = RecordNodeAtPlayer(name, category)
+        ns.lastGatherCastTime = GetTime()
+        lastGather = { name = name, time = GetTime(), looted = alreadyLooted }
+        if ns.OnGathered then ns.OnGathered(name, continent, x, y) end
+        return
+      end
+    end
+    if pendingSkin then
+      local ok, same = pcall(function() return castGUID == pendingSkin.guid end)
+      if ok and same then
+        local alreadyLooted = pendingSkin.looted
+        pendingSkin = nil
+        ns.lastGatherCastTime = GetTime()
+        lastGather = { time = GetTime(), looted = alreadyLooted }
+      end
+    end
   elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
     -- For nodes we didn't know, use the icon of what they gave.
-    if lastGather and GetTime() - lastGather.time < 5 and (not GetNumLootItems or GetNumLootItems() > 0) then
+    local hasItems = not GetNumLootItems or GetNumLootItems() > 0
+    if lastGather and not lastGather.looted and GetTime() - lastGather.time < 5 and hasItems then
       local name = lastGather.name
+      lastGather.looted = true
       lastGather = nil
       if ns.OnGatherLoot then ns.OnGatherLoot(name) end
-      local known = ns.NODES[name] and ns.NODES[name].item > 0
-      if not known and not ns.db.icons[name] and GetLootSlotInfo then
-        local icon = GetLootSlotInfo(1)
-        if icon then
-          ns.db.icons[name] = icon
-          iconCache[name] = nil
+      if name then
+        local known = ns.NODES[name] and ns.NODES[name].item > 0
+        if not known and not ns.db.icons[name] and GetLootSlotInfo then
+          local icon = GetLootSlotInfo(1)
+          if icon then
+            ns.db.icons[name] = icon
+            iconCache[name] = nil
+          end
         end
       end
+    elseif hasItems and ((pending and not pending.looted) or (pendingSkin and not pendingSkin.looted)) then
+      local active = (pending and not pending.looted) and pending or pendingSkin
+      if GetTime() - (active.time or 0) < 6 then
+        active.looted = true
+        if ns.OnGatherLoot then ns.OnGatherLoot(active.name) end
+      end
+    end
+  elseif event == "UNIT_SPELLCAST_INTERRUPTED" then
+    local unit, castGUID = ...
+    if unit ~= "player" then return end
+    if pending then
+      local ok, same = pcall(function() return castGUID == pending.guid end)
+      if ok and same then pending = nil; ns.lastGatherCastTime = nil end
+    end
+    if pendingSkin then
+      local ok, same = pcall(function() return castGUID == pendingSkin.guid end)
+      if ok and same then pendingSkin = nil; ns.lastGatherCastTime = nil end
     end
   elseif event == "UNIT_SPELLCAST_FAILED" then
     local unit, castGUID = ...
-    if unit ~= "player" or not pending then return end
-    local ok, same = pcall(function() return castGUID == pending.guid end)
-    if not ok or not same then return end
-    local name, category = pending.name, pending.category
-    pending = nil
-    RecordNodeAtPlayer(name, category)
+    if unit ~= "player" then return end
+    if pending then
+      local ok, same = pcall(function() return castGUID == pending.guid end)
+      if ok and same then
+        local name, category = pending.name, pending.category
+        pending = nil
+        ns.lastGatherCastTime = nil
+        RecordNodeAtPlayer(name, category)
+        return
+      end
+    end
+    if pendingSkin then
+      local ok, same = pcall(function() return castGUID == pendingSkin.guid end)
+      if ok and same then pendingSkin = nil; ns.lastGatherCastTime = nil end
+    end
   elseif event == "UI_ERROR_MESSAGE" then
     if not ns.db then return end
     local errorType, message = ...
@@ -819,7 +883,7 @@ function ns.Set(key, value)
   if key == "learnHover" or key == "disableScan" then SyncWatcher() end
   if ns.OnSettingsChanged then ns.OnSettingsChanged() end
   if ns.RefreshPins then ns.RefreshPins() end
-  if key == "tracker" and ns.TrackerSettingsChanged then ns.TrackerSettingsChanged() end
+  if (key == "tracker" or key == "trackerCompact" or key == "trackerAutoPause") and ns.TrackerSettingsChanged then ns.TrackerSettingsChanged() end
   if key == "worldMark" and ns.WorldMarkChanged then ns.WorldMarkChanged() end
   if (key == "autoShine" or key == "worldMark" or key == "shineRange" or key == "hideAbove" or key == "hideGrey") and ns.ShineChanged then ns.ShineChanged() end
   if (key == "shineRange" or key == "shineAnim") and ns.SparkleChanged then ns.SparkleChanged() end
@@ -871,6 +935,13 @@ SlashCmdList.GATHERLABELS = function(msg)
     ns.GlowPreview()
   elseif msg == "session" then
     ns.Set("tracker", not ns.db.tracker)
+  elseif msg == "compact" then
+    ns.Set("trackerCompact", not ns.db.trackerCompact)
+  elseif msg == "lootchat" or msg == "chatloot" then
+    ns.Set("chatLootValue", not ns.db.chatLootValue)
+    ns.Print("Chat loot value " .. (ns.db.chatLootValue and "on." or "off."))
+  elseif msg == "pause" then
+    if ns.ToggleSessionPause then ns.ToggleSessionPause() end
   elseif msg == "reset" then
     ns.ResetSession()
   elseif msg == "scantest" then

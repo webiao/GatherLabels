@@ -223,6 +223,18 @@ local function BuildSettingsPage(page)
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
   hint:SetPoint("TOPLEFT", x, -318)
+
+  S.Header(page, "Session tracker", x, -366, RW)
+  page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
+    function(on) ns.Set("trackerCompact", on) end,
+    "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
+  page.autoPauseCheck = S.Check(page, "Auto-pause when AFK or idle", nil,
+    function(on) ns.Set("trackerAutoPause", on) end,
+    "Pauses the session clock automatically when AFK or after 5 minutes without gathering, resuming on your next node.")
+  page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
+    function(on) ns.Set("chatLootValue", on) end,
+    "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -388)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
@@ -720,6 +732,11 @@ function ns.OnSettingsChanged()
   page.hideGreyCheck:SetChecked(db.hideGrey)
   page.markCheck:SetChecked(db.worldMark)
   page.trackerCheck:SetChecked(db.tracker)
+  if page.compactCheck then
+    page.compactCheck:SetChecked(db.trackerCompact and true or false)
+    page.autoPauseCheck:SetChecked(db.trackerAutoPause ~= false)
+    page.chatLootCheck:SetChecked(db.chatLootValue and true or false)
+  end
   page.shineCheck:SetChecked(db.autoShine)
   for _, check in ipairs(page.shineKinds) do
     check:SetChecked(db.shine[check.key])
