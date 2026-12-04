@@ -214,17 +214,22 @@ local function BuildSettingsPage(page)
     function(on) ns.Set("shineAnim", on) end, "The star twinkles and a faint ring ripples out. Off: a still star.")
   page.animCheck:SetPoint("TOPLEFT", x, -212)
 
-  S.Header(page, "Saved spots", x, -250, RW)
+  S.Header(page, "Saved spots", x, -244, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -272)
+  page.stats:SetPoint("TOPLEFT", x, -264)
   page.stats:SetSpacing(3)
   local hint = S.Help(page, ns.ScannerAvailable()
     and "Turn on Find Herbs, Find Minerals, Find Fish or Find Treasure. Click an icon on the minimap for an arrow to it."
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
-  hint:SetPoint("TOPLEFT", x, -318)
+  hint:SetPoint("TOPLEFT", x, -298)
+  local forget = S.Button(page, "Forget all spots", 124, "Forget all spots",
+    "Wipes every saved spot, for all your characters. Asks first.")
+  forget:SetPoint("TOPLEFT", x, -340)
+  forget:SetScript("OnClick", ShowForgetConfirm)
+  page.forgetButton = forget
 
-  S.Header(page, "Session tracker", x, -366, RW)
+  S.Header(page, "Session tracker", x, -398, RW)
   page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
     function(on) ns.Set("trackerCompact", on) end,
     "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
@@ -234,7 +239,7 @@ local function BuildSettingsPage(page)
   page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
     function(on) ns.Set("chatLootValue", on) end,
     "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
-  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -388)
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -418)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
@@ -383,12 +388,12 @@ local function BuildMapPage(page)
     "Draws hollow coloured rings instead of filled icons on the World Map.")
   local y = S.Stack({ page.enabledCheck, page.labelsCheck, page.ringsCheck }, 0, -20)
 
-  y = y - 10
+  y = y - 8
   S.Header(page, "Gathering path on map", 0, y, W)
   page.routeCheck = S.Check(page, "Show gathering route on the world map", nil,
     function(on) ns.Set("mapRoute", on) end,
     "Draws the active farming route loop on the World Map, highlighting the leg you are currently following.")
-  page.routeAlwaysCheck = S.Check(page, "Preview route in any zone (even when stopped)", nil,
+  page.routeAlwaysCheck = S.Check(page, "Preview route when stopped", nil,
     function(on) ns.Set("mapRouteAlways", on) end,
     "Computes and previews the shortest gathering loop for any zone you open on the World Map, even when no farming route is running.")
   page.routeNumbersCheck = S.Check(page, "Show stop numbers on the route", nil,
@@ -396,14 +401,31 @@ local function BuildMapPage(page)
     "Shows numbered badges (1, 2, 3...) along the gathering path on the World Map.")
   y = S.Stack({ page.routeCheck, page.routeAlwaysCheck, page.routeNumbersCheck }, 0, y - 20)
 
-  y = y - 14
-  S.Header(page, "Tracked nodes", 0, y, W)
-  page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", 0, y - 22)
-  page.stats:SetSpacing(3)
-  page.filterNote = S.Help(page,
-    "Which nodes appear on the World Map comes straight from your checkboxes in Herbs and Ore, Fishing and Treasure, and the red/grey skill filters in Settings. Click a pin on the map to point the arrow at it.", W)
-  page.filterNote:SetPoint("TOPLEFT", 0, y - 62)
+  y = y - 8
+  S.Header(page, "Farming route", 0, y, W)
+  page.routeEnabledCheck = S.Check(page, "Enable farming route", nil,
+    function(on) ns.Set("routeEnabled", on) end,
+    "Enables or disables the farming route feature. When off, any active route stops and the bottom-bar Start farming route button is hidden.")
+  page.routePerZoneCheck = S.Check(page, "Show farming route per zone", nil,
+    function(on) ns.Set("routePerZone", on) end,
+    "Keeps active and previewed farming routes strictly inside the current zone so spots from neighboring zones are excluded.")
+  page.routeByValueCheck = S.Check(page, "Prioritize by Auction House value", nil,
+    function(on) ns.Set("routeByValue", on) end,
+    "Weights farming routes toward higher-value herbs, ores and pools using Goldwright / AuctionMaster / Auctionator / TSM / vendor prices.")
+  page.routeSkipCavesCheck = S.Check(page, "Skip cave spots in routes", nil,
+    function(on) ns.Set("routeSkipCaves", on) end,
+    "Omits spots flagged as inside caves or buildings when building a farming route.")
+  page.routeAutoRecalcCheck = S.Check(page, "Auto-recalculate on new spots", nil,
+    function(on) ns.Set("routeAutoRecalc", on) end,
+    "Automatically rebuilds an active farming route after you discover new spots in the current zone.")
+  y = S.Stack({ page.routeEnabledCheck, page.routePerZoneCheck, page.routeByValueCheck,
+    page.routeSkipCavesCheck, page.routeAutoRecalcCheck }, 0, y - 20)
+  page.routeRecalcSlider = S.Slider(page, "New spots before recalc", W - 16, 1, 20, 1,
+    function(v) return v == 1 and "1 spot" or (v .. " spots") end,
+    function(v) if ns.db.routeRecalcCount ~= v then ns.Set("routeRecalcCount", v) end end)
+  page.routeRecalcSlider:SetPoint("TOPLEFT", 6, y - 24)
+  S.Tip(page.routeRecalcSlider, "New spots before recalc",
+    "How many newly discovered spots in the current zone trigger an automatic route recalculation.")
 
   S.Divider(page, W + 18, 0, 490)
 
@@ -430,15 +452,31 @@ local function BuildMapPage(page)
   page.routeAlpha:SetPoint("TOPLEFT", x + 6, -220)
 
   local openMap = S.Button(page, "Open World Map", 140, "World Map",
-    "Opens or closes the World Map so you can check how your pins and route look.")
-  openMap:SetPoint("TOPLEFT", x, -268)
+    "Opens or closes the World Map so you can check how your pins and route look. In Gamepad Mode, use your controller's Map button to avoid UI taint.")
+  openMap:SetPoint("TOPLEFT", x, -264)
   openMap:SetScript("OnClick", function()
+    if InCombatLockdown and InCombatLockdown() then
+      ns.Print("Can't toggle the World Map from Settings during combat. Press your World Map keybind instead.")
+      return
+    end
+    if C_GamePad and C_GamePad.IsEnabled and C_GamePad.IsEnabled() then
+      ns.Print("In Gamepad Mode, open the World Map with your controller's Map button to avoid Blizzard UI taint.")
+      return
+    end
     if ToggleWorldMap then ToggleWorldMap() end
   end)
 
   local legend = S.Help(page,
     "Gold path: active farming route (brightest leg is next). Cyan path: route preview when no route is running.", RW)
-  legend:SetPoint("TOPLEFT", x, -306)
+  legend:SetPoint("TOPLEFT", x, -296)
+
+  S.Header(page, "Tracked nodes", x, -346, RW)
+  page.stats = S.Label(page, "", "GameFontHighlight")
+  page.stats:SetPoint("TOPLEFT", x, -368)
+  page.stats:SetSpacing(3)
+  page.filterNote = S.Help(page,
+    "Which nodes appear on the World Map comes straight from your checkboxes in Herbs and Ore, Fishing and Treasure, and the red/grey skill filters in Settings. Click a pin on the map to point the arrow at it.", RW)
+  page.filterNote:SetPoint("TOPLEFT", x, -406)
 end
 
 local selectedZoneMapID
@@ -694,13 +732,9 @@ local function Build()
     elseif def.map then frame.mapPage = frame.pages[i]; frame.mapTabIndex = i end
   end
 
-  local forget = S.Button(frame, "Forget all spots", 130, "Forget all spots",
-    "Wipes every saved spot, for all your characters. Asks first.")
-  forget:SetPoint("BOTTOMRIGHT", -8, 4)
-  forget:SetScript("OnClick", ShowForgetConfirm)
   frame.routeButton = S.Button(frame, "Start farming route", 150, "Farming route",
     "A loop through the saved spots in this zone, drawn on the minimap. The arrow leads you round it.")
-  frame.routeButton:SetPoint("RIGHT", forget, "LEFT", -6, 0)
+  frame.routeButton:SetPoint("BOTTOMRIGHT", -8, 4)
   frame.routeButton:SetScript("OnClick", function()
     if ns.RouteActive() then ns.StopRoute() else ns.StartRoute() end
   end)
@@ -754,6 +788,8 @@ function ns.OnSettingsChanged()
     end
     if frame.zonePage and frame.zonePage:IsVisible() then frame.zonePage:Refresh() end
   end
+  local routeEnabled = db.routeEnabled ~= false
+  frame.routeButton:SetShown(routeEnabled)
   frame.routeButton:SetText(ns.RouteActive() and "Stop farming route" or "Start farming route")
   local g = frame.glowPage
   if g then
@@ -808,11 +844,25 @@ function ns.OnSettingsChanged()
     m.ringsCheck:SetAlpha(pinAlpha)
     m.iconSize:SetAlpha(pinAlpha)
     m.iconAlpha:SetAlpha(pinAlpha)
-    local routeAlpha = db.mapRoute and 1 or 0.45
+    local routeOn = db.routeEnabled ~= false
+    local routeAlpha = (routeOn and db.mapRoute) and 1 or 0.45
+    m.routeCheck:SetAlpha(routeOn and 1 or 0.45)
     m.routeAlwaysCheck:SetAlpha(routeAlpha)
     m.routeNumbersCheck:SetAlpha(routeAlpha)
     m.routeWidth:SetAlpha(routeAlpha)
     m.routeAlpha:SetAlpha(routeAlpha)
+    m.routeEnabledCheck:SetChecked(routeOn)
+    m.routePerZoneCheck:SetChecked(db.routePerZone ~= false)
+    m.routeByValueCheck:SetChecked(db.routeByValue and true or false)
+    m.routeSkipCavesCheck:SetChecked(db.routeSkipCaves and true or false)
+    m.routeAutoRecalcCheck:SetChecked(db.routeAutoRecalc ~= false)
+    local routeOptAlpha = routeOn and 1 or 0.45
+    m.routePerZoneCheck:SetAlpha(routeOptAlpha)
+    m.routeByValueCheck:SetAlpha(routeOptAlpha)
+    m.routeSkipCavesCheck:SetAlpha(routeOptAlpha)
+    m.routeAutoRecalcCheck:SetAlpha(routeOptAlpha)
+    m.routeRecalcSlider:Sync(db.routeRecalcCount or 5)
+    m.routeRecalcSlider:SetAlpha((routeOn and db.routeAutoRecalc ~= false) and 1 or 0.45)
     m.iconSize:Sync(db.mapIconSize)
     m.iconAlpha:Sync(db.mapAlpha)
     m.routeWidth:Sync(db.mapRouteWidth)
@@ -820,7 +870,7 @@ function ns.OnSettingsChanged()
     local tracked, routeStops = 0, 0
     if ns.MapZoneStats then tracked, routeStops = ns.MapZoneStats() end
     m.stats:SetText(string.format("Tracked spots in this zone: |cffffffff%d|r\nActive route: |cffffffff%s|r",
-      tracked, routeStops > 0 and (routeStops .. " stops") or "off"))
+      tracked, (not routeOn) and "disabled" or (routeStops > 0 and (routeStops .. " stops") or "off")))
   end
 end
 

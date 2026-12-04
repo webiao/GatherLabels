@@ -63,13 +63,24 @@ end)
 arrow:SetScript("OnMouseUp", function(_, button)
   if button == "RightButton" then
     if route then ns.StopRoute() else ns.ClearTarget() end
+  elseif button == "LeftButton" and route then
+    if IsShiftKeyDown and IsShiftKeyDown() then
+      ns.SkipRouteStop()
+    elseif IsControlKeyDown and IsControlKeyDown() then
+      ns.ReverseRoute()
+    end
   end
 end)
 arrow:SetScript("OnEnter", function(self)
-  ns.Skin.ClickTip(self, "Gather Labels", {
+  local lines = {
     { "Right-click", route and "Stop the farming route" or "Hide the arrow" },
     { "Drag", "Move the arrow" },
-  }, "ANCHOR_BOTTOM")
+  }
+  if route then
+    lines[#lines + 1] = { "Shift-click", "Skip to next stop" }
+    lines[#lines + 1] = { "Ctrl-click", "Reverse loop direction" }
+  end
+  ns.Skin.ClickTip(self, "Gather Labels", lines, "ANCHOR_BOTTOM")
 end)
 arrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -122,33 +133,183 @@ local function ZoneMap()
 end
 ns.ZoneMap = ZoneMap
 
-local function InZone(continent, mapID, x, y)
-  if not (C_Map.GetMapPosFromWorldPos and CreateVector2D and mapID) then return true end
+local spotZoneCache = setmetatable({}, { __mode = "k" })
+local COAST_OFFSETS = { { 0.008, 0 }, { -0.008, 0 }, { 0, 0.008 }, { 0, -0.008 } }
+
+local function ZoneForMap(mapID)
+  local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+  while mapID and C_Map and C_Map.GetMapInfo do
+    local info = C_Map.GetMapInfo(mapID)
+    if not info or info.mapType <= zoneType or not info.parentMapID or info.parentMapID == 0 then break end
+    mapID = info.parentMapID
+  end
+  return mapID
+end
+
+-- Resolve which zone map actually owns (continent, x, y) using the parent continent map's
+-- zone hitboxes so spots in neighboring zones don't leak into a zone's rectangular bounds.
+local function ResolveSpotZone(continent, x, y, parentMapID, spot)
+  if spot and spot.m then return spot.m end
+  if spot then
+    local cached = spotZoneCache[spot]
+    if cached ~= nil then return cached ~= false and cached or nil end
+  end
+  local resolved = false
+  if parentMapID and C_Map and C_Map.GetMapPosFromWorldPos and C_Map.GetMapInfoAtPosition and CreateVector2D then
+    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(x, y), parentMapID)
+    if ok and pos and pos.GetXY then
+      local px, py = pos:GetXY()
+      if px and py and px >= 0 and px <= 1 and py >= 0 and py <= 1 then
+        local okHit, hit = pcall(C_Map.GetMapInfoAtPosition, parentMapID, px, py)
+        if okHit and hit and hit.mapID and hit.mapID ~= parentMapID then
+          resolved = ZoneForMap(hit.mapID) or hit.mapID
+        else
+          -- Coastal water right off a shoreline can sit just outside the land polygon:
+          -- probe tiny offsets on the continent map to find the owning coastline zone.
+          for i = 1, #COAST_OFFSETS do
+            local ox, oy = px + COAST_OFFSETS[i][1], py + COAST_OFFSETS[i][2]
+            if ox >= 0 and ox <= 1 and oy >= 0 and oy <= 1 then
+              local okO, h = pcall(C_Map.GetMapInfoAtPosition, parentMapID, ox, oy)
+              if okO and h and h.mapID and h.mapID ~= parentMapID then
+                resolved = ZoneForMap(h.mapID) or h.mapID
+                break
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if spot then spotZoneCache[spot] = resolved end
+  return resolved ~= false and resolved or nil
+end
+
+local function InZone(continent, mapID, x, y, spot, strict)
+  if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D and mapID) then return true end
   local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(x, y), mapID)
   if not ok or not pos then return false end
   local mx, my = pos:GetXY()
-  return mx >= 0 and mx <= 1 and my >= 0 and my <= 1
+  if not (mx and my and mx >= 0 and mx <= 1 and my >= 0 and my <= 1) then return false end
+  if not strict then return true end
+  local zoneID = ZoneForMap(mapID) or mapID
+  local info = C_Map.GetMapInfo and C_Map.GetMapInfo(zoneID)
+  local parentMapID = info and info.parentMapID
+  if parentMapID == 0 then parentMapID = nil end
+  local owner = ResolveSpotZone(continent, x, y, parentMapID, spot)
+  if owner then
+    return owner == zoneID or owner == mapID
+  end
+  return true
+end
+ns.SpotInZone = InZone
+
+-- Lightweight price lookup fallback when shared ns.NodePrice isn't loaded yet.
+local function FallbackNodePrice(name)
+  local node = ns.NODES and ns.NODES[name]
+  local id = node and node.item
+  if not id or id <= 0 then return 0 end
+  local gw = _G.Goldwright
+  if gw and gw.ItemData and gw.pack ~= nil then
+    local ok, data = pcall(gw.ItemData, id)
+    if ok and type(data) == "table" then
+      local p = data.market or data.min
+      if type(p) == "number" and p > 0 then return p end
+    end
+  end
+  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
+    local ok, p = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "GatherLabels", id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  if TSM_API and TSM_API.GetCustomPriceValue then
+    local ok, p = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  if GetAuctionBuyout then
+    local ok, p = pcall(GetAuctionBuyout, id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  local sell = C_Item and C_Item.GetItemInfo and select(11, C_Item.GetItemInfo(id))
+    or (GetItemInfo and select(11, GetItemInfo(id)))
+  return (type(sell) == "number" and sell > 0) and sell or 0
 end
 
--- Nearest stop next from where you stand, then 2-opt: undo any two legs
--- that cross, which shortens the loop.
+local function NodePrice(name)
+  if ns.NodePrice then return ns.NodePrice(name) or 0 end
+  return FallbackNodePrice(name)
+end
+
+-- Highest Auction House / vendor price among enabled node names at a stop.
+local function StopValue(stop)
+  local best = NodePrice(stop.name)
+  if stop.spot and stop.spot.n then
+    for name in pairs(stop.spot.n) do
+      if ns.IsDrawn and ns.IsDrawn(name) then
+        local p = NodePrice(name)
+        if p > best then best = p end
+      end
+    end
+  end
+  return best
+end
+
+-- Nearest stop next from where you stand (optionally weighted by AH value),
+-- then 2-opt: undo any two legs that cross, which shortens the loop.
 local function Order(stops, start)
-  local left, ordered, here = {}, {}, start
-  for i, s in ipairs(stops) do left[i] = s end
+  local db = ns.db
+  local skipCaves = db and db.routeSkipCaves
+  local byValue = db and db.routeByValue
+
+  local left = {}
+  for _, s in ipairs(stops) do
+    if not (skipCaves and s.cave) then
+      left[#left + 1] = s
+    end
+  end
+  if #left < 2 then
+    -- Fall back to all stops if skipping caves left fewer than 2.
+    wipe(left)
+    for i, s in ipairs(stops) do left[i] = s end
+  end
+
+  local weights
+  if byValue then
+    local prices = {}
+    weights = {}
+    for _, s in ipairs(left) do
+      local v = StopValue(s)
+      weights[s] = v
+      if v > 0 then prices[#prices + 1] = v end
+    end
+    if #prices > 0 then
+      table.sort(prices)
+      local median = prices[math.ceil(#prices / 2)]
+      if median <= 0 then median = 1 end
+      for _, s in ipairs(left) do
+        local v = weights[s] or 0
+        weights[s] = 1 + 0.85 * math.log(1 + v / median)
+      end
+    else
+      weights = nil
+    end
+  end
+
+  local ordered, here = {}, start
   while #left > 0 do
-    local best, bestDist = 1, math.huge
+    local best, bestScore = 1, math.huge
     for i, s in ipairs(left) do
       local d = Dist(here, s)
-      if d < bestDist then best, bestDist = i, d end
+      local score = weights and (d / (weights[s] or 1)) or d
+      if score < bestScore then best, bestScore = i, score end
     end
     here = table.remove(left, best)
     ordered[#ordered + 1] = here
   end
   local n = #ordered
   if n < 4 then return ordered end
+  local firstIdx = weights and 2 or 1
   for _ = 1, TWO_OPT_PASSES do
     local improved = false
-    for i = 1, n - 2 do
+    for i = firstIdx, n - 2 do
       for j = i + 2, n do
         local a, b = ordered[i], ordered[i + 1]
         local c, d = ordered[j], ordered[j % n + 1]
@@ -181,6 +342,12 @@ local function PointArrowAtStop()
   ns.SetTarget(stop.x, stop.y, stop.name, stop.cave)
 end
 
+local function NotifyRouteChanged()
+  if ns.RefreshMap then ns.RefreshMap() end
+  if ns.RefreshHud then ns.RefreshHud() end
+  if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+end
+
 function ns.RouteActive()
   return route ~= nil
 end
@@ -189,41 +356,57 @@ function ns.CurrentRoute()
   return route
 end
 
-function ns.StartRoute()
+function ns.StartRoute(recalcCount)
+  if ns.db and ns.db.routeEnabled == false then
+    if not recalcCount then
+      ns.Print("Farming routes are disabled. Enable them in the Map tab to start a route.")
+    end
+    return
+  end
   local continent, px, py = ns.PlayerWorldPos()
   if not continent then
-    ns.Print("Can't make a route here (the game doesn't give your position).")
+    if not recalcCount then
+      ns.Print("Can't make a route here (the game doesn't give your position).")
+    end
     return
   end
   local mapID = ZoneMap()
   local stops = {}
+  local skipCaves = ns.db and ns.db.routeSkipCaves
+  local perZone = not ns.db or ns.db.routePerZone ~= false
   for _, list in pairs(ns.db.spots[continent] or {}) do
     for _, spot in ipairs(list) do
       local name = ns.ShownName(spot)
-      if name and InZone(continent, mapID, spot.x, spot.y) then
-        stops[#stops + 1] = { x = spot.x, y = spot.y, name = name, cave = spot.cave }
+      if name and not (skipCaves and spot.cave) and InZone(continent, mapID, spot.x, spot.y, spot, perZone) then
+        stops[#stops + 1] = { x = spot.x, y = spot.y, name = name, cave = spot.cave, spot = spot }
       end
     end
   end
   if #stops < 2 then
-    ns.Print("Not enough saved spots in this zone for a route yet (found " .. #stops
-      .. "). Gather around for a while, then try again.")
+    if not recalcCount then
+      ns.Print("Not enough saved spots in this zone for a route yet (found " .. #stops
+        .. "). Gather around for a while, then try again.")
+    end
     return
   end
   stops = Order(stops, { x = px, y = py })
-  route = { continent = continent, stops = stops, index = 1, missing = 0 }
+  route = { continent = continent, mapID = mapID, stops = stops, index = 1, missing = 0, newSpots = 0 }
   PointArrowAtStop()
-  ns.Print(string.format("Farming route: %d stops, about %d yards a lap. Follow the arrow; right-click it to stop.",
-    #stops, RouteLength(stops)))
-  if ns.RefreshMap then ns.RefreshMap() end
-  if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+  if recalcCount then
+    ns.Print(string.format("Route recalculated (+%d new spots found, now %d stops, ~%d yd).",
+      recalcCount, #stops, RouteLength(stops)))
+  else
+    local mode = (ns.db and ns.db.routeByValue) and " (AH value priority)" or ""
+    ns.Print(string.format("Farming route%s: %d stops, about %d yards a lap. Follow the arrow; right-click to stop, Shift-click to skip.",
+      mode, #stops, RouteLength(stops)))
+  end
+  NotifyRouteChanged()
 end
 
 function ns.StopRoute()
   route = nil
   ns.ClearTarget()
-  if ns.RefreshMap then ns.RefreshMap() end
-  if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+  NotifyRouteChanged()
 end
 
 local function NextStop()
@@ -231,6 +414,47 @@ local function NextStop()
   route.missing = 0
   PointArrowAtStop()
   if ns.RefreshMap then ns.RefreshMap() end
+  if ns.RefreshHud then ns.RefreshHud() end
+end
+
+function ns.SkipRouteStop()
+  if not route or #route.stops < 2 then return end
+  NextStop()
+end
+
+function ns.ReverseRoute()
+  if not route or #route.stops < 2 then return end
+  local stops = route.stops
+  local n = #stops
+  local cur = stops[route.index]
+  local lo, hi = 1, n
+  while lo < hi do
+    stops[lo], stops[hi] = stops[hi], stops[lo]
+    lo, hi = lo + 1, hi - 1
+  end
+  for i = 1, n do
+    if stops[i] == cur then route.index = i; break end
+  end
+  route.missing = 0
+  PointArrowAtStop()
+  ns.Print("Farming route reversed.")
+  NotifyRouteChanged()
+end
+
+-- Core.lua: a brand-new spot was saved; optionally auto-recalculate active route.
+function ns.OnRouteNewSpot(continent, x, y, name, cave, spot)
+  if not route or not (ns.db and ns.db.routeEnabled ~= false and ns.db.routeAutoRecalc) then return end
+  if continent ~= route.continent then return end
+  if ns.db.routeSkipCaves and cave then return end
+  if not (ns.IsDrawn and ns.IsDrawn(name)) then return end
+  if not InZone(continent, route.mapID, x, y, spot, ns.db.routePerZone ~= false) then return end
+  route.newSpots = (route.newSpots or 0) + 1
+  local threshold = (ns.db and ns.db.routeRecalcCount) or 5
+  if route.newSpots >= threshold then
+    local added = route.newSpots
+    route.newSpots = 0
+    ns.StartRoute(added)
+  end
 end
 
 -- Forever: a near stop with no dot on the minimap has been picked already.
@@ -299,6 +523,7 @@ local function Clip(x1, y1, x2, y2, r, square)
   if t0 >= t1 then return end
   return x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1
 end
+ns.ClipSegment = Clip
 
 -- What the route was last drawn for: nothing changed, nothing to redraw.
 local drawn = {}
@@ -407,3 +632,14 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     arrow.info:SetText(text)
   end
 end)
+
+function GatherLabels_ToggleRoute()
+  if ns.RouteActive() then ns.StopRoute() else ns.StartRoute() end
+end
+
+function GatherLabels_SkipStop()
+  ns.SkipRouteStop()
+end
+
+BINDING_NAME_GATHERLABELS_ROUTE = "Start / Stop farming route"
+BINDING_NAME_GATHERLABELS_SKIP = "Skip to next route stop"

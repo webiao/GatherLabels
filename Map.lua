@@ -61,7 +61,7 @@ end
 
 local function MapFeatureEnabled()
   local db = ns.db
-  return db ~= nil and (db.mapEnabled or db.mapRoute)
+  return db ~= nil and (db.mapEnabled or (db.mapRoute and db.routeEnabled ~= false))
 end
 
 local function GetCanvas()
@@ -198,8 +198,6 @@ local function PinOnMouseUp(self, button)
     if playerContinent and playerContinent == self.continent then
       ns.SetTarget(self.wx, self.wy, self.name, self.spot and self.spot.cave)
     end
-  elseif button == "RightButton" and WorldMapFrame and WorldMapFrame.NavigateToParentMap then
-    pcall(WorldMapFrame.NavigateToParentMap, WorldMapFrame)
   end
 end
 
@@ -282,17 +280,19 @@ end
 
 local function ResolveRouteStops(mapID, continent, spots)
   local db = ns.db
-  if not db or not db.mapRoute then return nil, false, nil end
+  if not db or not db.mapRoute or db.routeEnabled == false then return nil, false, nil end
+  local perZone = db.routePerZone ~= false
 
   -- 1. Active farming route if it belongs to the continent/zone being viewed.
   local active = ns.CurrentRoute and ns.CurrentRoute()
-  if active and active.continent == continent and active.stops and #active.stops >= 2 then
+  if active and active.continent == continent and active.stops and #active.stops >= 2
+      and (not perZone or not active.mapID or active.mapID == mapID) then
     local projected = {}
     local activeIdx = nil
     for i = 1, #active.stops do
       local s = active.stops[i]
       local mx, my = WorldToMap(continent, s.x, s.y, mapID)
-      if mx then
+      if mx and (not perZone or not ns.SpotInZone or ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true)) then
         projected[#projected + 1] = { x = s.x, y = s.y, mx = mx, my = my, name = s.name, origIndex = i }
         if i == active.index then activeIdx = #projected end
       end
@@ -309,12 +309,28 @@ local function ResolveRouteStops(mapID, continent, spots)
   if previewCache.mapID == mapID and previewCache.version == cacheVersion then
     return previewCache.stops, false, nil
   end
-  local start = spots[1]
+  local source = spots
+  if perZone and ns.SpotInZone then
+    source = {}
+    for i = 1, #spots do
+      local s = spots[i]
+      if ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true) then
+        source[#source + 1] = s
+      end
+    end
+    if #source < 2 then
+      previewCache.mapID = mapID
+      previewCache.version = cacheVersion
+      previewCache.stops = nil
+      return nil, false, nil
+    end
+  end
+  local start = source[1]
   local pc, px, py = ns.PlayerWorldPos and ns.PlayerWorldPos()
   if pc and pc == continent and px and py then
     start = { x = px, y = py }
   end
-  local ordered = ns.OrderStops(spots, start)
+  local ordered = ns.OrderStops(source, start)
   previewCache.mapID = mapID
   previewCache.version = cacheVersion
   previewCache.stops = ordered
@@ -401,7 +417,7 @@ local function Redraw()
   end
 
   -- Draw gathering route path when enabled.
-  if db.mapRoute then
+  if db.mapRoute and db.routeEnabled ~= false then
     local routeStops, isActive, activeIdx = ResolveRouteStops(mapID, continent, spots)
     if routeStops and #routeStops >= 2 then
       local baseWidth = tonumber(db.mapRouteWidth) or 2

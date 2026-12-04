@@ -62,6 +62,13 @@ local DEFAULTS = {
   mapAlpha = 90,
   mapRouteWidth = 2,
   mapRouteAlpha = 75,
+  -- Farming route options (Route.lua)
+  routeEnabled = true,    -- master toggle for farming routes
+  routePerZone = true,    -- keep farming routes strictly inside the current zone
+  routeByValue = false,   -- prioritize higher AH-value nodes when ordering stops
+  routeSkipCaves = false, -- omit cave/indoor spots from farming routes
+  routeAutoRecalc = true, -- recalculate active route after new zone spots are discovered
+  routeRecalcCount = 5,   -- new spots before auto-recalculating the active route
 }
 
 local PREFIX = ns.Skin.Prefix("Gather Labels", "Interface\\Icons\\INV_Misc_Flower_02")
@@ -91,6 +98,7 @@ local function InitDB()
   Clamp("glowHeight", -80, 60)
   Clamp("glowBright", 20, 100)
   Clamp("glowRange", 5, 15)
+  Clamp("routeRecalcCount", 1, 20)
   if type(db.shineRange) ~= "number" then db.shineRange = DEFAULTS.shineRange end
   db.shineRange = math.max(20, math.min(150, math.floor(db.shineRange + 0.5)))
   ns.db = db
@@ -496,11 +504,18 @@ local function AddSighting(continent, x, y, name, category, exact, cave)
       spot.x, spot.y, spot.e = x, y, true
       Insert(cells, spot)
     end
+    if exact and ns.ZoneMap then
+      local zm = ns.ZoneMap()
+      if zm then spot.m = zm end
+    end
     if isNew and ns.OnSpotsChanged then ns.OnSpotsChanged() end
     return
   end
-  Insert(cells, { x = x, y = y, c = category, n = { [name] = now }, last = name, e = exact or nil, cave = cave or nil })
+  local spotMap = exact and ns.ZoneMap and ns.ZoneMap() or nil
+  local created = { x = x, y = y, c = category, n = { [name] = now }, last = name, e = exact or nil, cave = cave or nil, m = spotMap }
+  Insert(cells, created)
   if ns.OnSpotsChanged then ns.OnSpotsChanged() end
+  if ns.OnRouteNewSpot then ns.OnRouteNewSpot(continent, x, y, name, cave, created) end
 end
 ns.AddSighting = AddSighting
 
@@ -888,7 +903,8 @@ function ns.Set(key, value)
   if (key == "autoShine" or key == "worldMark" or key == "shineRange" or key == "hideAbove" or key == "hideGrey") and ns.ShineChanged then ns.ShineChanged() end
   if (key == "shineRange" or key == "shineAnim") and ns.SparkleChanged then ns.SparkleChanged() end
   if (key:find("^glow") or key == "showValue") and ns.GlowChanged then ns.GlowChanged(key) end
-  if (key:find("^map") or key == "shortNames" or key == "hideAbove" or key == "hideGrey") and ns.RefreshMap then ns.RefreshMap() end
+  if (key:find("^map") or key:find("^route") or key == "shortNames" or key == "hideAbove" or key == "hideGrey") and ns.RefreshMap then ns.RefreshMap() end
+  if key == "routeEnabled" and not value and ns.StopRoute then ns.StopRoute() end
 end
 
 function ns.SetNameShown(name, on)
@@ -920,6 +936,10 @@ SlashCmdList.GATHERLABELS = function(msg)
     ns.StartRoute()
   elseif msg == "stop" then
     ns.StopRoute()
+  elseif msg == "skip" then
+    if ns.SkipRouteStop then ns.SkipRouteStop() end
+  elseif msg == "reverse" then
+    if ns.ReverseRoute then ns.ReverseRoute() end
   elseif msg == "zone" then
     if ns.ShowZoneTab then ns.ShowZoneTab() end
   elseif msg == "map" then
@@ -953,7 +973,7 @@ SlashCmdList.GATHERLABELS = function(msg)
     ns.Print("/glabels opens Settings. /glabels on|off shows or hides the icons. "
       .. "/glabels minimap shows or hides the minimap button. "
       .. "/glabels zone shows herbs, ore and fish in this zone. "
-      .. "/glabels route starts a farming route in this zone, /glabels stop ends it. "
+      .. "/glabels route starts a farming route in this zone, /glabels stop ends it, /glabels skip or reverse adjusts it. "
       .. "/glabels session shows or hides the session tracker, /glabels reset starts a new session. "
       .. "/glabels shine turns the sparkle on the nearest node on or off. "
       .. "/glabels glow turns the close-up glow on or off, /glabels glow test shows it, /glabels glow debug says what it sees.")
