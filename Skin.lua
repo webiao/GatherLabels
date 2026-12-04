@@ -220,6 +220,80 @@ local function AttachCloseOnEscape(f)
 end
 S.CloseOnEscape = AttachCloseOnEscape
 
+local function AttachGamepad(f, opts)
+  if type(f) ~= "table" or type(f.EnableGamePadButton) ~= "function" then return end
+  opts = opts or {}
+  local function inCombat() return InCombatLockdown and InCombatLockdown() == true end
+  local function syncPad()
+    if inCombat() or not f:IsShown() then
+      pcall(f.EnableGamePadButton, f, false)
+    else
+      pcall(f.EnableGamePadButton, f, true)
+    end
+  end
+  f:HookScript("OnShow", syncPad)
+  f:HookScript("OnHide", function()
+    if not inCombat() then pcall(f.EnableGamePadButton, f, false) end
+  end)
+  f:HookScript("OnGamePadButtonDown", function(self, button)
+    if inCombat() then return end
+    if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus() then return end
+    if button == "PAD2" then
+      if opts.onBack and opts.onBack() then return end
+      Sound("IG_MAINMENU_CLOSE")
+      self:Hide()
+    elseif button == "PADLSHOULDER" and opts.onTabStep then
+      Sound("IG_CHARACTER_INFO_TAB")
+      opts.onTabStep(-1)
+    elseif button == "PADRSHOULDER" and opts.onTabStep then
+      Sound("IG_CHARACTER_INFO_TAB")
+      opts.onTabStep(1)
+    elseif button == "PADDUP" and opts.onVertical then
+      opts.onVertical(-1)
+    elseif button == "PADDDOWN" and opts.onVertical then
+      opts.onVertical(1)
+    elseif button == "PADDLEFT" and opts.onHorizontal then
+      opts.onHorizontal(-1)
+    elseif button == "PADDRIGHT" and opts.onHorizontal then
+      opts.onHorizontal(1)
+    elseif button == "PAD1" and opts.onConfirm then
+      opts.onConfirm()
+    end
+  end)
+  local watcher = CreateFrame("Frame", nil, f)
+  pcall(watcher.RegisterEvent, watcher, "PLAYER_REGEN_DISABLED")
+  pcall(watcher.RegisterEvent, watcher, "PLAYER_REGEN_ENABLED")
+  watcher:SetScript("OnEvent", syncPad)
+  syncPad()
+end
+S.AttachGamepad = AttachGamepad
+
+-- Subtle 2px gold focus highlight matching the window's warm brass trim.
+function S.FocusRing(parent)
+  local ring = CreateFrame("Frame", nil, parent)
+  ring:SetFrameLevel(parent:GetFrameLevel() + 10)
+  ring:Hide()
+  local r, g, b = S.GOLD[1], S.GOLD[2], S.GOLD[3]
+  local edges = {}
+  for i = 1, 4 do
+    local t = ring:CreateTexture(nil, "OVERLAY")
+    t:SetColorTexture(r, g, b, 0.9)
+    edges[i] = t
+  end
+  edges[1]:SetPoint("TOPLEFT", -2, 2); edges[1]:SetPoint("TOPRIGHT", 2, 2); edges[1]:SetHeight(2)
+  edges[2]:SetPoint("BOTTOMLEFT", -2, -2); edges[2]:SetPoint("BOTTOMRIGHT", 2, -2); edges[2]:SetHeight(2)
+  edges[3]:SetPoint("TOPLEFT", -2, 2); edges[3]:SetPoint("BOTTOMLEFT", -2, -2); edges[3]:SetWidth(2)
+  edges[4]:SetPoint("TOPRIGHT", 2, 2); edges[4]:SetPoint("BOTTOMRIGHT", 2, -2); edges[4]:SetWidth(2)
+  function ring:Target(widget)
+    if not widget or not widget:IsShown() then self:Hide(); return end
+    self:ClearAllPoints()
+    self:SetPoint("TOPLEFT", widget, "TOPLEFT", -2, 2)
+    self:SetPoint("BOTTOMRIGHT", widget, "BOTTOMRIGHT", 2, -2)
+    self:Show()
+  end
+  return ring
+end
+
 -- o = { name, title, icon, width, height, strata }
 -- Returns the frame with:
 --   f.Inset   the dark content area (from 60 px down to the bottom bar)
@@ -442,6 +516,36 @@ function S.Input(parent, width, hint, onEnter)
     self:SetText("")
   end)
   e.Submit = function() e:GetScript("OnEnterPressed")(e) end
+  return e
+end
+
+-- Live filter text box with placeholder and a compact clear button.
+function S.SearchInput(parent, width, hint, onChange, onEnter)
+  local e = S.Input(parent, width, hint, function(text)
+    if onEnter then onEnter(text) end
+  end)
+  e:SetTextInsets(4, 18, 0, 0)
+  local clear = CreateFrame("Button", nil, e)
+  clear:SetSize(16, 16)
+  clear:SetPoint("RIGHT", -2, 0)
+  clear.label = S.Label(clear, "x", "GameFontHighlightSmall")
+  clear.label:SetPoint("CENTER", 0, 1)
+  clear.label:SetTextColor(S.HELP[1], S.HELP[2], S.HELP[3])
+  clear:Hide()
+  clear:SetScript("OnClick", function()
+    e:SetText("")
+    e:ClearFocus()
+  end)
+  e:HookScript("OnTextChanged", function(self)
+    local text = self:GetText() or ""
+    clear:SetShown(text ~= "")
+    if onChange then onChange(text) end
+  end)
+  e:SetScript("OnEnterPressed", function(self)
+    if onEnter then onEnter(self:GetText() or "") end
+    self:ClearFocus()
+  end)
+  e.clearBtn = clear
   return e
 end
 

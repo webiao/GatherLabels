@@ -7,7 +7,7 @@ local frame
 
 -- Scrollable list of node names, each with a tick, its icon and how many
 -- spots are saved for it.
-local ROWS, ROW_HEIGHT = 15, 24
+local ROWS, ROW_HEIGHT = 14, 24
 
 local function NodeList(parent, category, width)
   local box = S.Box(parent)
@@ -45,7 +45,21 @@ local function NodeList(parent, category, width)
   box.position:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", -2, -3)
 
   function box:Refresh(counts)
-    local names = ns.NamesFor(category)
+    local allNames = ns.NamesFor(category)
+    local q = self.page and self.page.searchQuery or ""
+    q = q:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    local names
+    if q == "" then
+      names = allNames
+    else
+      names = {}
+      for _, name in ipairs(allNames) do
+        local short = ns.SHORT_NAMES and ns.SHORT_NAMES[name]
+        if name:lower():find(q, 1, true) or (short and short:lower():find(q, 1, true)) then
+          names[#names + 1] = name
+        end
+      end
+    end
     local maxOffset = math.max(0, #names - ROWS)
     self.offset = math.min(math.max(self.offset, 0), maxOffset)
     for i, row in ipairs(self.rows) do
@@ -119,11 +133,12 @@ end
 
 local TABS = {
   { label = "Settings" },
-  { label = "Herbs and Ore", "herb", "ore" },
-  { label = "Fishing and Treasure", "fish", "treasure" },
+  { label = "Herbs & Ore", "herb", "ore" },
+  { label = "Fish & Treasure", "fish", "treasure" },
   { label = "This Zone", zone = true },
   { label = "Glow", glow = true },
   { label = "Map", map = true },
+  { label = "HUD", hud = true },
 }
 
 local function BuildSettingsPage(page)
@@ -214,22 +229,49 @@ local function BuildSettingsPage(page)
     function(on) ns.Set("shineAnim", on) end, "The star twinkles and a faint ring ripples out. Off: a still star.")
   page.animCheck:SetPoint("TOPLEFT", x, -212)
 
-  S.Header(page, "Saved spots", x, -250, RW)
+  S.Header(page, "Saved spots", x, -244, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -272)
+  page.stats:SetPoint("TOPLEFT", x, -264)
   page.stats:SetSpacing(3)
   local hint = S.Help(page, ns.ScannerAvailable()
     and "Turn on Find Herbs, Find Minerals, Find Fish or Find Treasure. Click an icon on the minimap for an arrow to it."
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
-  hint:SetPoint("TOPLEFT", x, -318)
+  hint:SetPoint("TOPLEFT", x, -298)
+  local forget = S.Button(page, "Forget all spots", 124, "Forget all spots",
+    "Wipes every saved spot, for all your characters. Asks first.")
+  forget:SetPoint("TOPLEFT", x, -340)
+  forget:SetScript("OnClick", ShowForgetConfirm)
+  page.forgetButton = forget
+  local syncBtn = S.Button(page, "Import / Export", 120, "Import / Export",
+    "Copy or paste a compact GL1 string to back up or share saved spots. Also /glabels export and /glabels import.")
+  syncBtn:SetPoint("LEFT", forget, "RIGHT", 6, 0)
+  syncBtn:SetScript("OnClick", function()
+    if ns.ShowSyncDialog then ns.ShowSyncDialog("export") end
+  end)
+  page.shareCheck = S.Check(page, "Share new spots with guild & party", nil,
+    function(on) ns.Set("shareSpots", on) end,
+    "Quietly exchanges newly discovered spot locations with guildmates and party members who also use Gather Labels. Off by default.")
+  page.shareCheck:SetPoint("TOPLEFT", x, -368)
+
+  S.Header(page, "Session tracker", x, -398, RW)
+  page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
+    function(on) ns.Set("trackerCompact", on) end,
+    "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
+  page.autoPauseCheck = S.Check(page, "Auto-pause when AFK or idle", nil,
+    function(on) ns.Set("trackerAutoPause", on) end,
+    "Pauses the session clock automatically when AFK or after 5 minutes without gathering, resuming on your next node.")
+  page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
+    function(on) ns.Set("chatLootValue", on) end,
+    "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -418)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
 local function BuildGlowPage(page)
   local W = 280
   S.Header(page, "Close-up glow", 0, 0, W)
-  page.glowCheck = S.Check(page, "Light up the node in front of me", "Herbs, ore, chests and your bobber",
+  page.glowCheck = S.Check(page, "Light up the node in front of me", "Herbs, ore, skinning, chests & bobber",
     function(on) ns.Set("glow", on) end,
     "Dim while it's out of reach, a flash when you can gather it, grey when you can't.")
   page.animCheck = S.Check(page, "Glow moves", nil,
@@ -246,16 +288,23 @@ local function BuildGlowPage(page)
   page.powerCheck:SetPoint("TOPLEFT", page.fireCheck, "TOPLEFT", 140, 0)
   page.nameCheck = S.Check(page, "Show its name under the glow", nil,
     function(on) ns.Set("glowName", on) end, "In the game's skill colour. Grey nodes also say the skill they need.")
+  page.skillCheck = S.Check(page, "Show skill", nil,
+    function(on) ns.Set("glowSkill", on) end,
+    "Shows the required gathering skill (Herbalism, Mining, Skinning, Fishing or Lockpicking) under the glow or icon, coloured by difficulty.")
+  page.valueCheck = S.Check(page, "Show AH value", nil,
+    function(on) ns.Set("showValue", on) end,
+    "Shows Auction House value from Goldwright, AuctionMaster, Auctionator or TSM under the node and in minimap / world map tooltips.")
   page.iconCheck = S.Check(page, "Hide the game's small icon on it", nil,
     function(on) ns.Set("glowHideIcon", on) end, "The game floats a little pickaxe or hand over the node. Off: it shows inside the glow.")
-  page.mineCheck = S.Check(page, "Only herbs and ore I can gather", nil,
-    function(on) ns.Set("glowOnlyMine", on) end, "Herbs need Herbalism and veins need Mining, or they don't glow at all.")
+  page.mineCheck = S.Check(page, "Only professions I have", nil,
+    function(on) ns.Set("glowOnlyMine", on) end, "Herbs need Herbalism, veins need Mining, and corpses need Skinning, or they don't glow at all.")
   page.combatCheck = S.Check(page, "Hide in combat", nil,
     function(on) ns.Set("glowCombat", on) end)
   page.instanceCheck = S.Check(page, "Hide in dungeons and raids", nil,
     function(on) ns.Set("glowInstance", on) end)
-  local y = S.Stack({ page.glowCheck, page.animCheck, page.flashCheck, page.sparklesCheck, page.fireCheck, page.nameCheck, page.iconCheck,
+  local y = S.Stack({ page.glowCheck, page.animCheck, page.flashCheck, page.sparklesCheck, page.fireCheck, page.nameCheck, page.skillCheck, page.iconCheck,
     page.mineCheck, page.combatCheck, page.instanceCheck }, 0, -20)
+  page.valueCheck:SetPoint("TOPLEFT", page.skillCheck, "TOPLEFT", 140, 0)
 
   y = y - 10
   S.Header(page, "What glows", 0, y, W)
@@ -272,7 +321,7 @@ local function BuildGlowPage(page)
     page.kinds[i] = check
   end
   page.note = S.Help(page, "", W)
-  page.note:SetPoint("TOPLEFT", 0, y - 100)
+  page.note:SetPoint("TOPLEFT", 0, y - 106)
 
   S.Divider(page, W + 18, 0, 490)
 
@@ -313,7 +362,7 @@ local function BuildGlowPage(page)
   page.reach:SetPoint("TOPLEFT", x + 6, sy - 168)
   S.Tip(page.reach, "Starts to glow from", "How far away a node lights up (dimly, until you're close enough to gather it). The game allows up to 15 yards.")
 
-  local KINDS = { "herb", "ore", "treasure", "fish", "bobber" }
+  local KINDS = { "herb", "ore", "skin", "treasure", "fish", "bobber" }
   page.previewKind = "herb"
   local preview = S.Button(page, "Preview", 120, "Preview",
     "Shows the glow in the middle of your screen: out of reach, in reach, then grey. Each click shows the next colour.")
@@ -331,20 +380,51 @@ end
 
 local function BuildListPage(page, def)
   local width = 284
+  local totalW = width * 2 + 18
+  local cats = { def[1], def[2] }
+  page.searchQuery = ""
+  page.search = S.SearchInput(page, 210, "Filter nodes...", function(text)
+    page.searchQuery = text or ""
+    for _, key in ipairs(cats) do
+      local list = frame.lists[key]
+      if list then list.offset = 0 end
+    end
+    ns.OnSettingsChanged()
+  end)
+  page.search:SetPoint("TOPLEFT", 6, -2)
+
+  local valuable = S.Button(page, "Valuable", 78, "Valuable preset",
+    "Ticks the highest-value nodes in this tab based on Auction House / vendor prices.")
+  valuable:SetPoint("TOPLEFT", totalW - 78, 0)
+  valuable:SetScript("OnClick", function() ns.ApplyPreset(cats, "valuable") end)
+
+  if def[1] == "herb" and ns.SkillApplies() then
+    local skillups = S.Button(page, "Skill-ups", 78, "Skill-ups preset",
+      "Ticks only herbs and ore that currently give gathering skill points (orange, yellow, green).")
+    skillups:SetPoint("RIGHT", valuable, "LEFT", -4, 0)
+    skillups:SetScript("OnClick", function() ns.ApplyPreset(cats, "skillups") end)
+
+    local myProfs = S.Button(page, "My Profs", 78, "My Professions preset",
+      "Ticks only the gathering profession(s) this character knows (Herbalism / Mining).")
+    myProfs:SetPoint("RIGHT", skillups, "LEFT", -4, 0)
+    myProfs:SetScript("OnClick", function() ns.ApplyPreset(cats, "profs") end)
+  end
+
   for col = 1, 2 do
     local key = def[col]
     local label
     for _, c in ipairs(ns.CATEGORIES) do if c.key == key then label = c.label end end
     local x = (col - 1) * (width + 18)
-    S.Header(page, label, x, -4, width - 132)
+    S.Header(page, label, x, -36, width - 132)
     local none = S.Button(page, "None", 60)
-    none:SetPoint("TOPLEFT", x + width - 60, 0)
+    none:SetPoint("TOPLEFT", x + width - 60, -32)
     none:SetScript("OnClick", function() ns.SetCategoryShown(key, false) end)
     local all = S.Button(page, "All", 60)
     all:SetPoint("RIGHT", none, "LEFT", -4, 0)
     all:SetScript("OnClick", function() ns.SetCategoryShown(key, true) end)
     local list = NodeList(page, key, width)
-    list:SetPoint("TOPLEFT", x, -28)
+    list:SetPoint("TOPLEFT", x, -60)
+    list.page = page
     frame.lists[key] = list
   end
 end
@@ -364,12 +444,12 @@ local function BuildMapPage(page)
     "Draws hollow coloured rings instead of filled icons on the World Map.")
   local y = S.Stack({ page.enabledCheck, page.labelsCheck, page.ringsCheck }, 0, -20)
 
-  y = y - 10
+  y = y - 8
   S.Header(page, "Gathering path on map", 0, y, W)
   page.routeCheck = S.Check(page, "Show gathering route on the world map", nil,
     function(on) ns.Set("mapRoute", on) end,
     "Draws the active farming route loop on the World Map, highlighting the leg you are currently following.")
-  page.routeAlwaysCheck = S.Check(page, "Preview route in any zone (even when stopped)", nil,
+  page.routeAlwaysCheck = S.Check(page, "Preview route when stopped", nil,
     function(on) ns.Set("mapRouteAlways", on) end,
     "Computes and previews the shortest gathering loop for any zone you open on the World Map, even when no farming route is running.")
   page.routeNumbersCheck = S.Check(page, "Show stop numbers on the route", nil,
@@ -377,14 +457,31 @@ local function BuildMapPage(page)
     "Shows numbered badges (1, 2, 3...) along the gathering path on the World Map.")
   y = S.Stack({ page.routeCheck, page.routeAlwaysCheck, page.routeNumbersCheck }, 0, y - 20)
 
-  y = y - 14
-  S.Header(page, "Tracked nodes", 0, y, W)
-  page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", 0, y - 22)
-  page.stats:SetSpacing(3)
-  page.filterNote = S.Help(page,
-    "Which nodes appear on the World Map comes straight from your checkboxes in Herbs and Ore, Fishing and Treasure, and the red/grey skill filters in Settings. Click a pin on the map to point the arrow at it.", W)
-  page.filterNote:SetPoint("TOPLEFT", 0, y - 62)
+  y = y - 8
+  S.Header(page, "Farming route", 0, y, W)
+  page.routeEnabledCheck = S.Check(page, "Enable farming route", nil,
+    function(on) ns.Set("routeEnabled", on) end,
+    "Enables or disables the farming route feature. When off, any active route stops and the bottom-bar Start farming route button is hidden.")
+  page.routePerZoneCheck = S.Check(page, "Show farming route per zone", nil,
+    function(on) ns.Set("routePerZone", on) end,
+    "Keeps active and previewed farming routes strictly inside the current zone so spots from neighboring zones are excluded.")
+  page.routeByValueCheck = S.Check(page, "Prioritize by Auction House value", nil,
+    function(on) ns.Set("routeByValue", on) end,
+    "Weights farming routes toward higher-value herbs, ores and pools using Goldwright / AuctionMaster / Auctionator / TSM / vendor prices.")
+  page.routeSkipCavesCheck = S.Check(page, "Skip cave spots in routes", nil,
+    function(on) ns.Set("routeSkipCaves", on) end,
+    "Omits spots flagged as inside caves or buildings when building a farming route.")
+  page.routeAutoRecalcCheck = S.Check(page, "Auto-recalculate on new spots", nil,
+    function(on) ns.Set("routeAutoRecalc", on) end,
+    "Automatically rebuilds an active farming route after you discover new spots in the current zone.")
+  y = S.Stack({ page.routeEnabledCheck, page.routePerZoneCheck, page.routeByValueCheck,
+    page.routeSkipCavesCheck, page.routeAutoRecalcCheck }, 0, y - 20)
+  page.routeRecalcSlider = S.Slider(page, "New spots before recalc", W - 16, 1, 20, 1,
+    function(v) return v == 1 and "1 spot" or (v .. " spots") end,
+    function(v) if ns.db.routeRecalcCount ~= v then ns.Set("routeRecalcCount", v) end end)
+  page.routeRecalcSlider:SetPoint("TOPLEFT", 6, y - 24)
+  S.Tip(page.routeRecalcSlider, "New spots before recalc",
+    "How many newly discovered spots in the current zone trigger an automatic route recalculation.")
 
   S.Divider(page, W + 18, 0, 490)
 
@@ -411,15 +508,31 @@ local function BuildMapPage(page)
   page.routeAlpha:SetPoint("TOPLEFT", x + 6, -220)
 
   local openMap = S.Button(page, "Open World Map", 140, "World Map",
-    "Opens or closes the World Map so you can check how your pins and route look.")
-  openMap:SetPoint("TOPLEFT", x, -268)
+    "Opens or closes the World Map so you can check how your pins and route look. In Gamepad Mode, use your controller's Map button to avoid UI taint.")
+  openMap:SetPoint("TOPLEFT", x, -264)
   openMap:SetScript("OnClick", function()
+    if InCombatLockdown and InCombatLockdown() then
+      ns.Print("Can't toggle the World Map from Settings during combat. Press your World Map keybind instead.")
+      return
+    end
+    if C_GamePad and C_GamePad.IsEnabled and C_GamePad.IsEnabled() then
+      ns.Print("In Gamepad Mode, open the World Map with your controller's Map button to avoid Blizzard UI taint.")
+      return
+    end
     if ToggleWorldMap then ToggleWorldMap() end
   end)
 
   local legend = S.Help(page,
     "Gold path: active farming route (brightest leg is next). Cyan path: route preview when no route is running.", RW)
-  legend:SetPoint("TOPLEFT", x, -306)
+  legend:SetPoint("TOPLEFT", x, -296)
+
+  S.Header(page, "Tracked nodes", x, -346, RW)
+  page.stats = S.Label(page, "", "GameFontHighlight")
+  page.stats:SetPoint("TOPLEFT", x, -368)
+  page.stats:SetSpacing(3)
+  page.filterNote = S.Help(page,
+    "Which nodes appear on the World Map comes straight from your checkboxes in Herbs and Ore, Fishing and Treasure, and the red/grey skill filters in Settings. Click a pin on the map to point the arrow at it.", RW)
+  page.filterNote:SetPoint("TOPLEFT", x, -406)
 end
 
 local selectedZoneMapID
@@ -451,7 +564,7 @@ end
 local function ZoneScrollList(parent, x, y, width, rows)
   local rowH = 24
   local box = S.Box(parent)
-  box:SetSize(width, math.max(190, rows * rowH + 10))
+  box:SetSize(width, math.max(150, rows * rowH + 10))
   box:SetPoint("TOPLEFT", x, y)
   box.offset = 0
   box.items = {}
@@ -529,15 +642,17 @@ local function ZoneScrollList(parent, x, y, width, rows)
   return box
 end
 
-local function FillZoneNodes(box, names)
+local function FillZoneNodes(box, names, query)
   box:ClearItems()
   if names then
     for i = 1, #names do
       local name = names[i]
-      local need, _, color = ns.SkillInfo(name)
-      local text = need and (name .. "  |cff" .. color .. need .. "|r") or name
-      local dim = ((ns.TooLow and ns.TooLow(name)) or (ns.IsGrey and ns.IsGrey(name))) and 0.5 or 1
-      box:AddItem(ns.Icon(name), text, dim)
+      if not query or query == "" or name:lower():find(query, 1, true) then
+        local need, _, color = ns.SkillInfo(name)
+        local text = need and (name .. "  |cff" .. color .. need .. "|r") or name
+        local dim = ((ns.TooLow and ns.TooLow(name)) or (ns.IsGrey and ns.IsGrey(name))) and 0.5 or 1
+        box:AddItem(ns.Icon(name), text, dim)
+      end
     end
   end
   box:Render()
@@ -547,10 +662,8 @@ local function BuildZonePage(page)
   local W = 284
   page.zoneTitle = S.Label(page, "", "GameFontNormalLarge")
   page.zoneTitle:SetPoint("TOPLEFT", 0, 0)
-  page.zoneTitle:SetSize(430, 18)
+  page.zoneTitle:SetSize(360, 18)
   page.zoneTitle:SetJustifyH("LEFT")
-  page.zoneSub = S.Help(page, "Herbs, ore and fish known in this zone (reference only).", 430)
-  page.zoneSub:SetPoint("TOPLEFT", 0, -20)
 
   local function StepZone(dir)
     local ids = GetSortedZoneIDs()
@@ -566,6 +679,31 @@ local function BuildZonePage(page)
     page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
     ns.OnSettingsChanged()
   end
+  page.StepZone = StepZone
+
+  page.zoneQuery = ""
+  page.search = S.SearchInput(page, 210, "Search zone or node...", function(text)
+    page.zoneQuery = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
+    page:Refresh()
+  end, function(text)
+    local q = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if q == "" then return end
+    for _, id in ipairs(GetSortedZoneIDs()) do
+      if ZoneDisplayName(id):lower():find(q, 1, true) then
+        selectedZoneMapID = id
+        page.search:SetText("")
+        page.zoneQuery = ""
+        page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
+        ns.OnSettingsChanged()
+        return
+      end
+    end
+  end)
+  page.search:SetPoint("TOPLEFT", 6, -24)
+
+  page.zoneSub = S.Help(page, "Type to filter nodes, press Enter to jump to a zone.", 350)
+  page.zoneSub:SetPoint("LEFT", page.search, "RIGHT", 10, 0)
 
   page.nextBtn = S.Button(page, ">", 28, "Next zone", "Browse next zone")
   page.nextBtn:SetPoint("TOPRIGHT", 0, 0)
@@ -583,15 +721,15 @@ local function BuildZonePage(page)
   page.prevBtn:SetPoint("RIGHT", page.hereBtn, "LEFT", -4, 0)
   page.prevBtn:SetScript("OnClick", function() StepZone(-1) end)
 
-  S.Header(page, "Herbs", 0, -44, W)
-  page.herbsBox = ZoneScrollList(page, 0, -68, W, 7)
+  S.Header(page, "Herbs", 0, -52, W)
+  page.herbsBox = ZoneScrollList(page, 0, -74, W, 6)
 
-  S.Header(page, "Ore", 0, -264, W)
-  page.oresBox = ZoneScrollList(page, 0, -288, W, 7)
+  S.Header(page, "Ore", 0, -254, W)
+  page.oresBox = ZoneScrollList(page, 0, -276, W, 6)
 
   local RX = W + 18
-  S.Header(page, "Fishing", RX, -44, W)
-  page.fishBox = ZoneScrollList(page, RX, -68, W, 16)
+  S.Header(page, "Fishing", RX, -52, W)
+  page.fishBox = ZoneScrollList(page, RX, -74, W, 15)
 
   function page:Refresh()
     local curMap = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
@@ -604,15 +742,18 @@ local function BuildZonePage(page)
     end
     page.hereBtn:SetAlpha((selectedZoneMapID and selectedZoneMapID ~= curMap) and 1 or 0.5)
 
+    local q = page.zoneQuery
     local z = activeMapID and ns.ZONE_DATA and ns.ZONE_DATA[activeMapID]
-    FillZoneNodes(page.herbsBox, z and z.herbs)
-    FillZoneNodes(page.oresBox, z and z.ores)
+    FillZoneNodes(page.herbsBox, z and z.herbs, q)
+    FillZoneNodes(page.oresBox, z and z.ores, q)
 
     page.fishBox:ClearItems()
     if z and z.pools then
       for i = 1, #z.pools do
         local name = z.pools[i]
-        page.fishBox:AddItem(ns.Icon(name), name .. "  |cff70c8e0(pool)|r", 1)
+        if not q or q == "" or name:lower():find(q, 1, true) then
+          page.fishBox:AddItem(ns.Icon(name), name .. "  |cff70c8e0(pool)|r", 1)
+        end
       end
     end
     if z and z.fish then
@@ -624,17 +765,69 @@ local function BuildZonePage(page)
         local fname = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(f[2]))
           or (GetItemInfo and GetItemInfo(f[2]))
           or f[1]
-        page.fishBox:AddItem(icon, fname, 1)
+        if not q or q == "" or fname:lower():find(q, 1, true) then
+          page.fishBox:AddItem(icon, fname, 1)
+        end
       end
     end
     page.fishBox:Render()
   end
 end
 
+-- Transparent center-screen Farm HUD settings (Hud.lua).
+local function BuildHudPage(page)
+  local W = 280
+  S.Header(page, "Farm HUD", 0, 0, W)
+  page.hudCheck = S.Check(page, "Enable transparent Farm HUD", nil,
+    function(on) ns.Set("hudEnabled", on) end,
+    "Shows a click-through brass & gold compass radar in the middle of your screen, rotating with your facing.")
+  page.hudSeamlessCheck = S.Check(page, "Seamless mode (no rings or compass)", nil,
+    function(on) ns.Set("hudSeamless", on) end,
+    "Hides the brass rings, compass letters and centre arrow, leaving only the node icons and the route floating over the world.")
+  page.hudLabelsCheck = S.Check(page, "Show node names on HUD", nil,
+    function(on) ns.Set("hudLabels", on) end)
+  page.hudRouteCheck = S.Check(page, "Show farming route on HUD", nil,
+    function(on) ns.Set("hudRoute", on) end)
+  page.hudCompassCheck = S.Check(page, "Show compass & range rings", nil,
+    function(on) ns.Set("hudCompass", on) end)
+  page.hudCombatCheck = S.Check(page, "Hide HUD in combat", nil,
+    function(on) ns.Set("hudCombat", on) end)
+  S.Stack({ page.hudCheck, page.hudSeamlessCheck, page.hudLabelsCheck, page.hudRouteCheck, page.hudCompassCheck, page.hudCombatCheck }, 0, -20)
+
+  page.hudNote = S.Help(page, "", W)
+  page.hudNote:SetPoint("TOPLEFT", 0, -224)
+
+  S.Divider(page, W + 18, 0, 490)
+
+  local x, RW = W + 36, 250
+  S.Header(page, "HUD appearance", x, 0, RW)
+  page.sizeSlider = S.Slider(page, "HUD diameter", RW - 12, 160, 420, 10,
+    function(v) return v .. " px" end,
+    function(v) if ns.db.hudSize ~= v then ns.Set("hudSize", v) end end)
+  page.sizeSlider:SetPoint("TOPLEFT", x + 6, -46)
+
+  page.rangeSlider = S.Slider(page, "HUD range", RW - 12, 80, 300, 10,
+    function(v) return v .. " yd" end,
+    function(v) if ns.db.hudRange ~= v then ns.Set("hudRange", v) end end)
+  page.rangeSlider:SetPoint("TOPLEFT", x + 6, -104)
+
+  page.alphaSlider = S.Slider(page, "HUD opacity", RW - 12, 20, 100, 5,
+    function(v) return v .. "%" end,
+    function(v) if ns.db.hudAlpha ~= v then ns.Set("hudAlpha", v) end end)
+  page.alphaSlider:SetPoint("TOPLEFT", x + 6, -162)
+
+  local toggleHud = S.Button(page, "Toggle Farm HUD", 150, "Farm HUD",
+    "Turns the center-screen Farm HUD on or off. Also /glabels hud, Key Bindings, or Ctrl-click the minimap button.")
+  toggleHud:SetPoint("TOPLEFT", x, -210)
+  toggleHud:SetScript("OnClick", function()
+    if ns.ToggleHud then ns.ToggleHud() end
+  end)
+end
+
 local function SelectTab(i)
   frame.tab = i
   for p, page in ipairs(frame.pages) do page:SetShown(p == i) end
-  if i == 1 or TABS[i].glow or TABS[i].map then
+  if i == 1 or TABS[i].glow or TABS[i].map or TABS[i].hud then
     frame.topHelp:SetText("Every change is saved the moment you click it.")
   elseif TABS[i].zone then
     frame.topHelp:SetText("Herbs, ore and fish recorded for the zone (reference only).")
@@ -651,7 +844,9 @@ local function Build()
   frame:SetScript("OnShow", function() SelectTab(frame.tab or 1) end)
   frame:HookScript("OnHide", function()
     if forgetConfirm then forgetConfirm:Hide() end
+    if frame.focusRing then frame.focusRing:Hide() end
   end)
+  frame.focusRing = S.FocusRing(frame)
   frame.topHelp = S.Help(frame.attic, "", 540)
   frame.topHelp:SetPoint("LEFT", 6, -2)
 
@@ -666,22 +861,20 @@ local function Build()
     elseif def.zone then BuildZonePage(page)
     elseif def.glow then BuildGlowPage(page)
     elseif def.map then BuildMapPage(page)
+    elseif def.hud then BuildHudPage(page)
     else BuildListPage(page, def) end
   end
   frame.page = frame.pages[1]
   for i, def in ipairs(TABS) do
     if def.glow then frame.glowPage = frame.pages[i]
     elseif def.zone then frame.zonePage = frame.pages[i]; frame.zoneTabIndex = i
-    elseif def.map then frame.mapPage = frame.pages[i]; frame.mapTabIndex = i end
+    elseif def.map then frame.mapPage = frame.pages[i]; frame.mapTabIndex = i
+    elseif def.hud then frame.hudPage = frame.pages[i]; frame.hudTabIndex = i end
   end
 
-  local forget = S.Button(frame, "Forget all spots", 130, "Forget all spots",
-    "Wipes every saved spot, for all your characters. Asks first.")
-  forget:SetPoint("BOTTOMRIGHT", -8, 4)
-  forget:SetScript("OnClick", ShowForgetConfirm)
   frame.routeButton = S.Button(frame, "Start farming route", 150, "Farming route",
     "A loop through the saved spots in this zone, drawn on the minimap. The arrow leads you round it.")
-  frame.routeButton:SetPoint("RIGHT", forget, "LEFT", -6, 0)
+  frame.routeButton:SetPoint("BOTTOMRIGHT", -8, 4)
   frame.routeButton:SetScript("OnClick", function()
     if ns.RouteActive() then ns.StopRoute() else ns.StartRoute() end
   end)
@@ -689,6 +882,42 @@ local function Build()
   local labels = {}
   for i, def in ipairs(TABS) do labels[i] = def.label end
   S.Tabs(frame, labels, SelectTab)
+
+  -- Taint-safe gamepad navigation: LB/RB tabs, B close, D-Pad list/zone browsing.
+  S.AttachGamepad(frame, {
+    onTabStep = function(dir)
+      local nextIdx = (((frame.tab or 1) - 1 + dir) % #TABS) + 1
+      SelectTab(nextIdx)
+      if frame.skinTabs and frame.skinTabs[nextIdx] then
+        frame.focusRing:Target(frame.skinTabs[nextIdx])
+      end
+    end,
+    onBack = function()
+      if forgetConfirm and forgetConfirm:IsShown() then
+        forgetConfirm:Hide()
+        return true
+      end
+    end,
+    onVertical = function(dir)
+      for _, list in pairs(frame.lists) do
+        if list:IsVisible() then
+          list.offset = list.offset + dir * 3
+          ns.OnSettingsChanged()
+        end
+      end
+      if frame.zonePage and frame.zonePage:IsVisible() then
+        frame.zonePage.herbsBox.offset = frame.zonePage.herbsBox.offset + dir * 2
+        frame.zonePage.oresBox.offset = frame.zonePage.oresBox.offset + dir * 2
+        frame.zonePage.fishBox.offset = frame.zonePage.fishBox.offset + dir * 3
+        frame.zonePage:Refresh()
+      end
+    end,
+    onHorizontal = function(dir)
+      if frame.zonePage and frame.zonePage:IsVisible() and frame.zonePage.StepZone then
+        frame.zonePage.StepZone(dir)
+      end
+    end,
+  })
 end
 
 function ns.OnSettingsChanged()
@@ -713,6 +942,11 @@ function ns.OnSettingsChanged()
   page.hideGreyCheck:SetChecked(db.hideGrey)
   page.markCheck:SetChecked(db.worldMark)
   page.trackerCheck:SetChecked(db.tracker)
+  if page.compactCheck then
+    page.compactCheck:SetChecked(db.trackerCompact and true or false)
+    page.autoPauseCheck:SetChecked(db.trackerAutoPause ~= false)
+    page.chatLootCheck:SetChecked(db.chatLootValue and true or false)
+  end
   page.shineCheck:SetChecked(db.autoShine)
   for _, check in ipairs(page.shineKinds) do
     check:SetChecked(db.shine[check.key])
@@ -724,12 +958,30 @@ function ns.OnSettingsChanged()
   page.animCheck:SetChecked(db.shineAnim)
   local counts, total, here = ns.CountSpots()
   page.stats:SetText(string.format("All spots: |cffffffff%d|r\nOn this continent: |cffffffff%d|r", total, here))
+  if page.shareCheck then
+    page.shareCheck:SetChecked(db.shareSpots and true or false)
+    local received = ns.SyncReceivedCount and ns.SyncReceivedCount() or 0
+    if page.syncStats then
+      page.syncStats:SetText(received > 0
+        and string.format("Received %d shared spot%s this session.", received, received == 1 and "" or "s")
+        or "Use /glabels export or /glabels import anytime.")
+    end
+  end
+  if frame.footer then
+    if C_GamePad and C_GamePad.IsEnabled and C_GamePad.IsEnabled() then
+      frame.footer:SetText("v" .. S.Version() .. "  \194\183  LB/RB Tabs  \194\183  B Close")
+    else
+      frame.footer:SetText("Version " .. S.Version() .. "  \194\183  by SlimyTaco")
+    end
+  end
   if frame.tab and frame.tab > 1 then
     for _, list in pairs(frame.lists) do
       if list:IsVisible() then list:Refresh(counts) end
     end
     if frame.zonePage and frame.zonePage:IsVisible() then frame.zonePage:Refresh() end
   end
+  local routeEnabled = db.routeEnabled ~= false
+  frame.routeButton:SetShown(routeEnabled)
   frame.routeButton:SetText(ns.RouteActive() and "Stop farming route" or "Start farming route")
   local g = frame.glowPage
   if g then
@@ -740,6 +992,8 @@ function ns.OnSettingsChanged()
     g.fireCheck:SetChecked(db.glowFire ~= false)
     g.powerCheck:SetChecked(db.glowPowerUp ~= false)
     g.nameCheck:SetChecked(db.glowName)
+    g.skillCheck:SetChecked(db.glowSkill ~= false)
+    g.valueCheck:SetChecked(db.showValue ~= false)
     g.iconCheck:SetChecked(db.glowHideIcon)
     g.mineCheck:SetChecked(db.glowOnlyMine)
     g.combatCheck:SetChecked(db.glowCombat)
@@ -782,11 +1036,25 @@ function ns.OnSettingsChanged()
     m.ringsCheck:SetAlpha(pinAlpha)
     m.iconSize:SetAlpha(pinAlpha)
     m.iconAlpha:SetAlpha(pinAlpha)
-    local routeAlpha = db.mapRoute and 1 or 0.45
+    local routeOn = db.routeEnabled ~= false
+    local routeAlpha = (routeOn and db.mapRoute) and 1 or 0.45
+    m.routeCheck:SetAlpha(routeOn and 1 or 0.45)
     m.routeAlwaysCheck:SetAlpha(routeAlpha)
     m.routeNumbersCheck:SetAlpha(routeAlpha)
     m.routeWidth:SetAlpha(routeAlpha)
     m.routeAlpha:SetAlpha(routeAlpha)
+    m.routeEnabledCheck:SetChecked(routeOn)
+    m.routePerZoneCheck:SetChecked(db.routePerZone ~= false)
+    m.routeByValueCheck:SetChecked(db.routeByValue and true or false)
+    m.routeSkipCavesCheck:SetChecked(db.routeSkipCaves and true or false)
+    m.routeAutoRecalcCheck:SetChecked(db.routeAutoRecalc ~= false)
+    local routeOptAlpha = routeOn and 1 or 0.45
+    m.routePerZoneCheck:SetAlpha(routeOptAlpha)
+    m.routeByValueCheck:SetAlpha(routeOptAlpha)
+    m.routeSkipCavesCheck:SetAlpha(routeOptAlpha)
+    m.routeAutoRecalcCheck:SetAlpha(routeOptAlpha)
+    m.routeRecalcSlider:Sync(db.routeRecalcCount or 5)
+    m.routeRecalcSlider:SetAlpha((routeOn and db.routeAutoRecalc ~= false) and 1 or 0.45)
     m.iconSize:Sync(db.mapIconSize)
     m.iconAlpha:Sync(db.mapAlpha)
     m.routeWidth:Sync(db.mapRouteWidth)
@@ -794,7 +1062,37 @@ function ns.OnSettingsChanged()
     local tracked, routeStops = 0, 0
     if ns.MapZoneStats then tracked, routeStops = ns.MapZoneStats() end
     m.stats:SetText(string.format("Tracked spots in this zone: |cffffffff%d|r\nActive route: |cffffffff%s|r",
-      tracked, routeStops > 0 and (routeStops .. " stops") or "off"))
+      tracked, (not routeOn) and "disabled" or (routeStops > 0 and (routeStops .. " stops") or "off")))
+  end
+  local h = frame.hudPage
+  if h then
+    local seamless = db.hudSeamless and true or false
+    h.hudCheck:SetChecked(db.hudEnabled and true or false)
+    h.hudSeamlessCheck:SetChecked(seamless)
+    h.hudLabelsCheck:SetChecked(db.hudLabels ~= false)
+    h.hudRouteCheck:SetChecked(db.hudRoute ~= false)
+    h.hudCompassCheck:SetChecked(db.hudCompass ~= false)
+    h.hudCombatCheck:SetChecked(db.hudCombat ~= false)
+    local hudAlpha = db.hudEnabled and 1 or 0.45
+    local nonSeamlessAlpha = (db.hudEnabled and not seamless) and 1 or 0.45
+    h.hudSeamlessCheck:SetAlpha(hudAlpha)
+    h.hudLabelsCheck:SetAlpha(hudAlpha)
+    h.hudRouteCheck:SetAlpha(hudAlpha)
+    h.hudCompassCheck:SetAlpha(nonSeamlessAlpha)
+    h.hudCombatCheck:SetAlpha(hudAlpha)
+    h.sizeSlider:Sync(db.hudSize or 260)
+    h.rangeSlider:Sync(db.hudRange or 160)
+    h.alphaSlider:Sync(db.hudAlpha or 75)
+    h.sizeSlider:SetAlpha(hudAlpha)
+    h.rangeSlider:SetAlpha(hudAlpha)
+    h.alphaSlider:SetAlpha(hudAlpha)
+    if h.hudNote then
+      if seamless then
+        h.hudNote:SetText("Seamless mode: no rings, compass or centre arrow, only the node icons and your route floating over the world.")
+      else
+        h.hudNote:SetText("Shows your saved spots, the dots Gather Labels reads off the minimap (WoW Forever, yellow) and your farming route. Your minimap stays exactly where it is.")
+      end
+    end
   end
 end
 

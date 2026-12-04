@@ -61,6 +61,7 @@ end
 ns.GLOW_KINDS = {
   { key = "herb", label = "Herbs", color = { 0.35, 1, 0.4 } },
   { key = "ore", label = "Ore", color = { 1, 0.55, 0.15 } },
+  { key = "skin", label = "Skinning", color = { 0.95, 0.45, 0.35 } },
   { key = "treasure", label = "Chests", color = { 0.4, 0.68, 1 } },
   { key = "fish", label = "Fishing pools", color = { 0.25, 0.95, 0.9 } },
   { key = "bobber", label = "My bobber", color = { 1, 0.28, 0.22 } },
@@ -639,6 +640,11 @@ local ACTION_ICONS = {
     cursors = { "Interface\\Cursor\\Mine" },
     fallback = "Interface\\Icons\\Trade_Mining",
   },
+  skin = {
+    atlases = { "Cursor_Skin_64", "Cursor_Skin_128", "Cursor_Skinning_64", "Cursor_Skinning_128", "Cursor_Skin_32", "Cursor_Skinning_32" },
+    cursors = { "Interface\\Cursor\\Skin", "Interface\\Cursor\\Skinning" },
+    fallback = "Interface\\Icons\\INV_Misc_Pelt_Wolf_01",
+  },
   fish = FISH_ICON,
   bobber = FISH_ICON,
   treasure = {
@@ -707,6 +713,7 @@ end
 -- The node's name under the light, in the game's skill colour.
 glow.label = glow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 glow.label:SetPoint("TOP", glow, "CENTER", 0, -30)
+glow.label:SetJustifyH("CENTER")
 glow.label:SetShadowOffset(1, -1)
 glow.label:SetShadowColor(0, 0, 0, 1)
 
@@ -861,7 +868,7 @@ local function Look()
   art:SetScale(scale)
   glow.label:ClearAllPoints()
   glow.label:SetPoint("TOP", glow, "CENTER", 0, -12 - 18 * scale)
-  glow.label:SetShown(db.glowName and true or false)
+  glow.label:SetShown((db.glowName or db.glowSkill or db.showValue) and true or false)
 end
 
 glow:SetScript("OnHide", StopMotion)
@@ -896,18 +903,23 @@ local function CheckPlate(plate)
   return plate
 end
 
-local function SoftPlate()
+local function PlateForUnit(unit)
+  unit = unit or SOFT
   if not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then return end
-  local plate = CheckPlate(Read(C_NamePlate.GetNamePlateForUnit, SOFT))
+  local plate = CheckPlate(Read(C_NamePlate.GetNamePlateForUnit, unit))
   if plate then return plate end
   if UnitIsUnit then
-    for unit in pairs(activeUnits) do
-      if Read(UnitIsUnit, unit, SOFT) == true then
-        plate = CheckPlate(Read(C_NamePlate.GetNamePlateForUnit, unit))
+    for active in pairs(activeUnits) do
+      if Read(UnitIsUnit, active, unit) == true then
+        plate = CheckPlate(Read(C_NamePlate.GetNamePlateForUnit, active))
         if plate then return plate end
       end
     end
   end
+end
+
+local function SoftPlate()
+  return PlateForUnit(target and target.unit or SOFT)
 end
 
 ------------------------------------------------------------------------
@@ -917,12 +929,58 @@ end
 local probe = glow:CreateTexture(nil, "BACKGROUND")
 probe:Hide()
 
--- The game's cursor for the object names what it is ("...Mine", "...Gather")
--- and turns "Unable..." when you can't use it right now. Depending on the
--- game it's a file path or an atlas name, so look for words in it.
-local CURSOR_WORDS = { { "gather", "herb" }, { "herb", "herb" }, { "mine", "ore" }, { "mining", "ore" },
-  { "fishing", "bobber" }, { "lootall", "treasure" }, { "picklock", "treasure" } }
+-- The game's cursor for the object names what it is ("...Mine", "...Gather", "...Skin")
+-- and turns "Unable..." when you can't use it right now. Supports string paths,
+-- atlas names, and numeric FileIDs.
+local CURSOR_WORDS = {
+  { "gather", "herb" }, { "herb", "herb" },
+  { "mine", "ore" }, { "mining", "ore" },
+  { "skin", "skin" },
+  { "fishing", "bobber" },
+  { "lootall", "treasure" }, { "picklock", "treasure" },
+}
+local CURSOR_FILE_PATHS = {
+  { "Interface\\Cursor\\GatherHerbs",         "herb",     false },
+  { "Interface\\Cursor\\UnableGatherHerbs",   "herb",     true  },
+  { "Interface\\Cursor\\Mine",                "ore",      false },
+  { "Interface\\Cursor\\UnableMine",          "ore",      true  },
+  { "Interface\\Cursor\\Skin",                "skin",     false },
+  { "Interface\\Cursor\\UnableSkin",          "skin",     true  },
+  { "Interface\\Cursor\\Skinning",            "skin",     false },
+  { "Interface\\Cursor\\UnableSkinning",      "skin",     true  },
+  { "Interface\\Cursor\\FishingCursor",       "bobber",   false },
+  { "Interface\\Cursor\\UnableFishingCursor", "bobber",   true  },
+  { "Interface\\Cursor\\Fishing",             "bobber",   false },
+  { "Interface\\Cursor\\UnableFishing",       "bobber",   true  },
+  { "Interface\\Cursor\\LootAll",             "treasure", false },
+  { "Interface\\Cursor\\UnableLootAll",       "treasure", true  },
+  { "Interface\\Cursor\\PickLock",            "treasure", false },
+  { "Interface\\Cursor\\UnablePickLock",      "treasure", true  },
+}
+local cursorFileIDs
+local function LookupCursorFileID(val)
+  if type(val) ~= "number" then return nil, false end
+  if not cursorFileIDs then
+    cursorFileIDs = {}
+    if GetFileIDFromPath then
+      for _, entry in ipairs(CURSOR_FILE_PATHS) do
+        local id = Read(GetFileIDFromPath, entry[1]) or Read(GetFileIDFromPath, entry[1] .. ".blp")
+        if type(id) == "number" and id > 0 then cursorFileIDs[id] = entry end
+      end
+    end
+  end
+  local m = cursorFileIDs[val]
+  if m then return m[2], m[3] end
+  return nil, false
+end
+
 local function Words(text, kind, unable)
+  if type(text) == "number" then
+    local fKind, fUnable = LookupCursorFileID(text)
+    if fUnable then unable = true end
+    if not kind and fKind then kind = fKind end
+    return kind, unable
+  end
   if type(text) ~= "string" or Secret(text) then return kind, unable end
   text = text:lower()
   if text:find("unable", 1, true) then unable = true end
@@ -934,9 +992,10 @@ local function Words(text, kind, unable)
   return kind, unable
 end
 
-local function ReadCursor()
+local function ReadCursor(unit)
+  unit = unit or SOFT
   if not SetUnitCursorTexture then return nil, false end
-  local ok, set = pcall(SetUnitCursorTexture, probe, SOFT, nil, true)
+  local ok, set = pcall(SetUnitCursorTexture, probe, unit, nil, true)
   if not ok or set ~= true then return nil, false end
   local kind, unable = Words(Read(probe.GetTexture, probe), nil, false)
   if probe.GetAtlas then kind, unable = Words(Read(probe.GetAtlas, probe), kind, unable) end
@@ -956,7 +1015,11 @@ end
 
 -- Do you have the profession that gathers it? true/false, or nil when the
 -- game won't say (then it glows anyway).
-local FINDERS = { herb = { 2383, 8387 }, ore = { 2580, 8388 } }
+local FINDERS = {
+  herb = { 2383, 8387 },
+  ore = { 2580, 8388 },
+  skin = { 8613, 8617, 8618, 10768, 32678, 50305, 74522, 102216 },
+}
 local function Trained(kind)
   local finders = FINDERS[kind]
   if not finders then return true end
@@ -978,69 +1041,132 @@ local function Trained(kind)
   return nil
 end
 
-local target = { kind = nil, name = nil, guid = nil, low = false, state = nil, plate = nil }
+local target = { kind = nil, name = nil, guid = nil, unit = nil, isCreature = false, level = nil, low = false, state = nil, plate = nil }
 local preview = false
 ns.glowWhy = "nothing in front of you"
 
--- Work out what the soft-interact object is (once, when it changes).
-local function Classify(guid)
-  target.kind, target.name, target.low = nil, nil, false
-  if Secret(guid) or type(guid) ~= "string" then guid = Read(UnitGUID, SOFT) end
-  target.guid = guid
-  if not guid and not Read(UnitExists, SOFT) and not Read(UnitIsGameObject, SOFT) then
-    ns.glowWhy = "nothing in front of you"
-    return
+local function IsDeadCreature(unit, guid)
+  if type(guid) == "string" and guid:find("^GameObject") then return false end
+  if Read(UnitIsGameObject, unit) == true then return false end
+  if Read(UnitIsPlayer, unit) == true then return false end
+  if Read(UnitExists, unit) ~= true then return false end
+  if Read(UnitIsDead, unit) ~= true then return false end
+  return true
+end
+
+local function TryClassifyCreature(unit, guid)
+  if Secret(guid) or type(guid) ~= "string" then guid = Read(UnitGUID, unit) end
+  if not IsDeadCreature(unit, guid) then return false end
+  local raw = Read(UnitName, unit)
+  local cursorKind = ReadCursor(unit)
+  local kind
+  if cursorKind == "skin" or cursorKind == "herb" or cursorKind == "ore" then
+    kind = cursorKind
+  elseif cursorKind == nil and ns.ReadTooltipSkinInfo and ns.ReadTooltipSkinInfo(unit) == true then
+    kind = "skin"
   end
-  -- Objects only: people and creatures have their own plates.
-  if type(guid) == "string" and not guid:find("^GameObject") then
-    ns.glowWhy = "in front of you: not an object"
-    return
-  end
-  local raw = Read(UnitName, SOFT)
-  local name = type(raw) == "string" and raw ~= "" and ns.Canon(raw) or nil
-  local kind = name and ns.Category(name) or nil
-  local id = type(guid) == "string" and tonumber(guid:match("^GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)")) or nil
-  if id == BOBBER then kind = "bobber" end
   if not kind then
-    local cursorKind = ReadCursor()
-    -- The bobber has no cursor of its own; one picked while you fish is it.
-    if cursorKind == "bobber" or (not cursorKind and not id and Fishing()) then
-      kind = "bobber"
-    else
-      kind = cursorKind
+    if unit == SOFT then
+      ns.glowWhy = "dead creature " .. tostring(raw or "?") .. " (not skinnable)"
     end
-  end
-  target.name = raw
-  if not kind then
-    ns.glowWhy = "in front of you: " .. tostring(raw or "?") .. " (not a herb, vein, chest or bobber)"
-    return
+    return false
   end
   local db = ns.db
-  if name and ns.Category(name) and not ns.IsShownName(name) then
-    ns.glowWhy = tostring(raw) .. " is unticked in the node list"
-    return
-  end
   if db.glowKinds and db.glowKinds[kind] == false then
     ns.glowWhy = tostring(raw or kind) .. ": that kind is switched off"
-    return
+    return true
   end
   if db.glowOnlyMine and Trained(kind) == false then
     ns.glowWhy = tostring(raw or kind) .. ": you don't have that profession"
-    return
+    return true
   end
-  -- Skill too low (WoW Forever and Classic know the numbers): grey.
-  if name and ns.SkillInfo then
-    local need, have = ns.SkillInfo(name)
-    if need and have and have < need then target.low = true end
-  end
+  target.guid = guid
+  target.unit = unit
+  target.isCreature = true
+  target.name = type(raw) == "string" and raw or nil
+  target.level = Read(UnitLevel, unit)
   target.kind = kind
-  ns.glowWhy = "glowing: " .. tostring(raw or kind)
+  if kind == "skin" and ns.SkinSkillInfo then
+    local _, _, _, _, tooLow = ns.SkinSkillInfo(unit, target.level)
+    if tooLow then target.low = true end
+  end
+  ns.glowWhy = "glowing: " .. tostring(raw or kind) .. " [" .. kind .. "]"
+  return true
+end
+
+-- Work out what the soft-interact object (or dead skinnable corpse) is.
+local function Classify(guid)
+  target.kind, target.name, target.low = nil, nil, false
+  target.unit, target.isCreature, target.level = nil, false, nil
+  if Secret(guid) or type(guid) ~= "string" then guid = Read(UnitGUID, SOFT) end
+  target.guid = guid
+  local hasSoft = guid ~= nil or Read(UnitExists, SOFT) == true or Read(UnitIsGameObject, SOFT) == true
+  local softIsGameObject = (type(guid) == "string" and guid:find("^GameObject") ~= nil)
+    or (guid == nil and hasSoft and Read(UnitIsGameObject, SOFT) == true)
+    or (guid == nil and hasSoft and Read(UnitIsDead, SOFT) ~= true)
+
+  if hasSoft and softIsGameObject then
+    local raw = Read(UnitName, SOFT)
+    local name = type(raw) == "string" and raw ~= "" and ns.Canon(raw) or nil
+    local kind = name and ns.Category(name) or nil
+    local id = type(guid) == "string" and tonumber(guid:match("^GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)")) or nil
+    if id == BOBBER then kind = "bobber" end
+    if not kind then
+      local cursorKind = ReadCursor(SOFT)
+      if cursorKind == "bobber" or (not cursorKind and not id and Fishing()) then
+        kind = "bobber"
+      else
+        kind = cursorKind
+      end
+    end
+    target.name = raw
+    if not kind then
+      ns.glowWhy = "in front of you: " .. tostring(raw or "?") .. " (not a herb, vein, chest or bobber)"
+      return
+    end
+    local db = ns.db
+    if name and ns.Category(name) and not ns.IsShownName(name) then
+      ns.glowWhy = tostring(raw) .. " is unticked in the node list"
+      return
+    end
+    if db.glowKinds and db.glowKinds[kind] == false then
+      ns.glowWhy = tostring(raw or kind) .. ": that kind is switched off"
+      return
+    end
+    if db.glowOnlyMine and Trained(kind) == false then
+      ns.glowWhy = tostring(raw or kind) .. ": you don't have that profession"
+      return
+    end
+    if name and ns.SkillInfo then
+      local need, have = ns.SkillInfo(name)
+      if need and have and have < need then target.low = true end
+    elseif kind == "treasure" and ns.LockSkillInfo then
+      local _, _, _, _, tooLow = ns.LockSkillInfo(SOFT)
+      if tooLow then target.low = true end
+    end
+    target.unit = SOFT
+    target.kind = kind
+    ns.glowWhy = "glowing: " .. tostring(raw or kind)
+    return
+  elseif hasSoft then
+    ns.glowWhy = "in front of you: not an object"
+    if TryClassifyCreature(SOFT, guid) then return end
+  else
+    ns.glowWhy = "nothing in front of you"
+  end
+
+  -- Fallback: hard target is a dead skinnable corpse.
+  TryClassifyCreature("target", nil)
 end
 
 local function ReadState()
   if target.low then return "locked" end
-  local _, unable = ReadCursor()
-  local inRange = UnitIsInInteractRange and Read(UnitIsInInteractRange, SOFT)
+  local unit = target.unit or SOFT
+  local _, unable = ReadCursor(unit)
+  local inRange = UnitIsInInteractRange and Read(UnitIsInInteractRange, unit)
+  if inRange == nil and unit == "target" and CheckInteractDistance then
+    inRange = Read(CheckInteractDistance, unit, 3)
+  end
   if inRange == false then return "far" end
   if unable then return inRange == true and "locked" or "far" end
   return "ready"
@@ -1055,22 +1181,57 @@ local function Allowed()
   return true
 end
 
+local function ResolveTargetSkill(canon)
+  local kind = target.kind or (canon and ns.Category and ns.Category(canon)) or nil
+  if kind == "skin" and ns.SkinSkillInfo then
+    return ns.SkinSkillInfo(target.unit, target.level, preview)
+  elseif (kind == "fish" or kind == "bobber") and ns.FishingSkillInfo then
+    return ns.FishingSkillInfo()
+  elseif kind == "treasure" and ns.LockSkillInfo and not preview then
+    return ns.LockSkillInfo(target.unit or SOFT)
+  elseif ns.SkillInfo then
+    return ns.SkillInfo(canon)
+  end
+end
+
 local function SetLabel()
+  local db = ns.db
   local name = target.name
-  if type(name) ~= "string" then
+  if not db or type(name) ~= "string" then
     glow.label:SetText("")
+    glow.label:Hide()
     return
   end
   local canon = ns.Canon(name)
-  local need, have, color, skill = nil, nil, nil, nil
-  if ns.SkillInfo then need, have, color, skill = ns.SkillInfo(canon) end
-  if target.low and need then
-    glow.label:SetText(name .. "\n|cffff2020" .. tostring(skill) .. " " .. need .. "|r")
-  elseif color then
-    glow.label:SetText("|cff" .. color .. name .. "|r")
-  else
-    glow.label:SetText(name)
+  local need, _, color, skill, _, isLocked = ResolveTargetSkill(canon)
+
+  local lines = {}
+  if db.glowName then
+    if color then
+      lines[#lines + 1] = "|cff" .. color .. name .. "|r"
+    else
+      lines[#lines + 1] = name
+    end
   end
+  if db.glowSkill then
+    if need and skill then
+      local hex = (target.low and "ff2020") or color or "ffd100"
+      lines[#lines + 1] = "|cff" .. hex .. tostring(skill) .. " " .. tostring(need) .. "|r"
+    elseif isLocked then
+      lines[#lines + 1] = "|cffff2020" .. (type(LOCKED) == "string" and LOCKED or "Locked") .. "|r"
+    end
+  elseif target.low and need and skill then
+    lines[#lines + 1] = "|cffff2020" .. tostring(skill) .. " " .. tostring(need) .. "|r"
+  end
+  if db.showValue and target.kind ~= "skin" and target.kind ~= "bobber" and ns.NodePrice and ns.Money then
+    local price, isAH = ns.NodePrice(canon)
+    if isAH and price and price > 0 then
+      lines[#lines + 1] = ns.Money(price, true)
+    end
+  end
+  local text = table.concat(lines, "\n")
+  glow.label:SetText(text)
+  glow.label:SetShown(text ~= "")
 end
 
 local function Hide()
@@ -1137,6 +1298,24 @@ function Refresh()
     ticker:SetScript("OnUpdate", nil)
     if not target.kind then ShowPool() end
     return
+  end
+  if target.isCreature then
+    local unit = target.unit or SOFT
+    if not IsDeadCreature(unit, Read(UnitGUID, unit)) then
+      target.kind, target.isCreature = nil, false
+      Hide()
+      ticker:SetScript("OnUpdate", nil)
+      return
+    end
+    local cursorKind = ReadCursor(unit)
+    local stillValid = (cursorKind == target.kind)
+      or (cursorKind == nil and target.kind == "skin" and ns.ReadTooltipSkinInfo and ns.ReadTooltipSkinInfo(unit) == true)
+    if not stillValid then
+      target.kind, target.isCreature = nil, false
+      Hide()
+      ticker:SetScript("OnUpdate", nil)
+      return
+    end
   end
   ticker:SetScript("OnUpdate", Tick)
   local plate = SoftPlate()
@@ -1214,6 +1393,7 @@ function ns.GlowChanged(key)
   if preview then
     if glow:IsShown() then
       Look()
+      SetLabel()
       StartMotion()
     end
     return
@@ -1236,7 +1416,7 @@ end
 -- The light in the middle of the screen for a few seconds: out of reach,
 -- then in reach (with the flash), then grey.
 local previewToken = 0
-local SAMPLE = { herb = "Peacebloom", ore = "Copper Vein", treasure = "Battered Chest", fish = "Oily Blackmouth School", bobber = "Fishing Bobber" }
+local SAMPLE = { herb = "Peacebloom", ore = "Copper Vein", skin = "Timber Wolf", treasure = "Battered Chest", fish = "Oily Blackmouth School", bobber = "Fishing Bobber" }
 function ns.GlowPreview(kind)
   if not ns.db then return end
   previewToken = previewToken + 1
@@ -1245,6 +1425,9 @@ function ns.GlowPreview(kind)
   preview = true
   kind = COLOR[kind] and kind or "herb"
   target.kind, target.name, target.low = kind, SAMPLE[kind], false
+  target.isCreature = (kind == "skin")
+  target.level = (kind == "skin") and 20 or nil
+  target.unit = nil
   glow:ClearAllPoints()
   glow:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
   local function Step(state, after)
@@ -1280,11 +1463,23 @@ function ns.GlowDebug()
   local icon = plate and GameIcon(plate)
   local iconVis = icon and icon.IsVisible and Read(icon.IsVisible, icon) == true
   local pInfo = plate and (" plate=yes iconVis=" .. (iconVis and "yes" or "no")) or " plate=no"
+  local extra = ""
+  if type(target.name) == "string" then
+    local canon = ns.Canon(target.name)
+    local need, have, _, skill = ResolveTargetSkill(canon)
+    if need and skill then
+      extra = extra .. string.format(" skill=%s %d (you:%s)", skill, need, tostring(have))
+    end
+    if ns.NodePrice then
+      local price, isAH, src = ns.NodePrice(canon)
+      extra = extra .. string.format(" price=%d ah=%s src=%s", price or 0, tostring(isAH), tostring(src))
+    end
+  end
   ns.Print("glow: " .. (ns.db.glow and "on" or "off")
     .. (ns.GlowBlockedBy() and (", left to " .. ns.GlowBlockedBy()) or "")
     .. (inCombat and ", in combat" or "") .. ". " .. tostring(ns.glowWhy)
     .. (target.state and (" (" .. target.state .. ")") or "")
-    .. pInfo)
+    .. pInfo .. extra)
   ns.Print("game settings: " .. table.concat(cv, " "))
 end
 
@@ -1301,6 +1496,7 @@ events:RegisterEvent("VARIABLES_LOADED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("PLAYER_SOFT_INTERACT_CHANGED")
+events:RegisterEvent("PLAYER_TARGET_CHANGED")
 events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -1312,6 +1508,10 @@ events:SetScript("OnEvent", function(_, event, a, b)
   if not ns.db then return end
   if event == "PLAYER_SOFT_INTERACT_CHANGED" then
     NewTarget(b)
+  elseif event == "PLAYER_TARGET_CHANGED" then
+    if not target.kind or target.unit == "target" then
+      NewTarget(nil)
+    end
   elseif event == "NAME_PLATE_UNIT_ADDED" then
     if type(a) == "string" and not Secret(a) then activeUnits[a] = true end
     if target.kind and not glow:IsShown() then

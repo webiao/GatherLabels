@@ -6,12 +6,7 @@ local _, ns = ...
 -- Fishing & Treasure, plus the red/grey skill filters in Settings (ns.IsDrawn).
 
 local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
-local RING_COLORS = {
-  herb = { 0.35, 0.95, 0.35 },
-  ore = { 1.0, 0.78, 0.25 },
-  fish = { 0.35, 0.85, 1.0 },
-  treasure = { 1.0, 0.85, 0.35 },
-}
+local RING_COLORS = ns.RING_COLORS
 
 local overlay, routeLayer
 local hooked = false
@@ -61,7 +56,7 @@ end
 
 local function MapFeatureEnabled()
   local db = ns.db
-  return db ~= nil and (db.mapEnabled or db.mapRoute)
+  return db ~= nil and (db.mapEnabled or (db.mapRoute and db.routeEnabled ~= false))
 end
 
 local function GetCanvas()
@@ -168,10 +163,17 @@ local function PinOnEnter(self)
     if i == 1 then GameTooltip:SetText(text) else GameTooltip:AddLine(text, 1, 1, 1) end
     local skill = ns.SkillText and ns.SkillText(name)
     if skill then GameTooltip:AddLine("   " .. skill) end
+    if ns.db and ns.db.showValue and ns.NodePrice then
+      local price, isAH = ns.NodePrice(name)
+      if isAH and price and price > 0 then
+        GameTooltip:AddLine("   AH: " .. ns.Money(price, true), 0.72, 0.67, 0.56)
+      end
+    end
   end
   if self.spot and self.spot.cave then
     GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4)
   end
+  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
   local playerContinent = ns.PlayerWorldPos and ns.PlayerWorldPos()
   if playerContinent and playerContinent == self.continent then
     GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)
@@ -192,8 +194,6 @@ local function PinOnMouseUp(self, button)
     if playerContinent and playerContinent == self.continent then
       ns.SetTarget(self.wx, self.wy, self.name, self.spot and self.spot.cave)
     end
-  elseif button == "RightButton" and WorldMapFrame and WorldMapFrame.NavigateToParentMap then
-    pcall(WorldMapFrame.NavigateToParentMap, WorldMapFrame)
   end
 end
 
@@ -276,17 +276,19 @@ end
 
 local function ResolveRouteStops(mapID, continent, spots)
   local db = ns.db
-  if not db or not db.mapRoute then return nil, false, nil end
+  if not db or not db.mapRoute or db.routeEnabled == false then return nil, false, nil end
+  local perZone = db.routePerZone ~= false
 
   -- 1. Active farming route if it belongs to the continent/zone being viewed.
   local active = ns.CurrentRoute and ns.CurrentRoute()
-  if active and active.continent == continent and active.stops and #active.stops >= 2 then
+  if active and active.continent == continent and active.stops and #active.stops >= 2
+      and (not perZone or not active.mapID or active.mapID == mapID) then
     local projected = {}
     local activeIdx = nil
     for i = 1, #active.stops do
       local s = active.stops[i]
       local mx, my = WorldToMap(continent, s.x, s.y, mapID)
-      if mx then
+      if mx and (not perZone or not ns.SpotInZone or ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true)) then
         projected[#projected + 1] = { x = s.x, y = s.y, mx = mx, my = my, name = s.name, origIndex = i }
         if i == active.index then activeIdx = #projected end
       end
@@ -303,12 +305,28 @@ local function ResolveRouteStops(mapID, continent, spots)
   if previewCache.mapID == mapID and previewCache.version == cacheVersion then
     return previewCache.stops, false, nil
   end
-  local start = spots[1]
+  local source = spots
+  if perZone and ns.SpotInZone then
+    source = {}
+    for i = 1, #spots do
+      local s = spots[i]
+      if ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true) then
+        source[#source + 1] = s
+      end
+    end
+    if #source < 2 then
+      previewCache.mapID = mapID
+      previewCache.version = cacheVersion
+      previewCache.stops = nil
+      return nil, false, nil
+    end
+  end
+  local start = source[1]
   local pc, px, py = ns.PlayerWorldPos and ns.PlayerWorldPos()
   if pc and pc == continent and px and py then
     start = { x = px, y = py }
   end
-  local ordered = ns.OrderStops(spots, start)
+  local ordered = ns.OrderStops(source, start)
   previewCache.mapID = mapID
   previewCache.version = cacheVersion
   previewCache.stops = ordered
@@ -395,7 +413,7 @@ local function Redraw()
   end
 
   -- Draw gathering route path when enabled.
-  if db.mapRoute then
+  if db.mapRoute and db.routeEnabled ~= false then
     local routeStops, isActive, activeIdx = ResolveRouteStops(mapID, continent, spots)
     if routeStops and #routeStops >= 2 then
       local baseWidth = tonumber(db.mapRouteWidth) or 2

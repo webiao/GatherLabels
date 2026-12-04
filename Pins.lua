@@ -5,12 +5,7 @@ local _, ns = ...
 
 local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
 local COVER_DIST_SQ = 225 -- 15 yards
-local RING_COLORS = {
-  herb = { 0.35, 0.95, 0.35 },
-  ore = { 1.0, 0.78, 0.25 },
-  fish = { 0.35, 0.85, 1.0 },
-  treasure = { 1.0, 0.85, 0.35 },
-}
+local RING_COLORS = ns.RING_COLORS
 
 local pins, used = {}, 0
 
@@ -103,9 +98,16 @@ local function PinOnEnter(self)
     if i == 1 then GameTooltip:SetText(text) else GameTooltip:AddLine(text, 1, 1, 1) end
     local skill = ns.SkillText(name)
     if skill then GameTooltip:AddLine("   " .. skill) end
+    if ns.db and ns.db.showValue and ns.NodePrice then
+      local price, isAH = ns.NodePrice(name)
+      if isAH and price and price > 0 then
+        GameTooltip:AddLine("   AH: " .. ns.Money(price, true), 0.72, 0.67, 0.56)
+      end
+    end
   end
   if self.level then GameTooltip:AddLine(self.level == "above" and "Above you" or "Below you", 1, 0.82, 0) end
   if self.spot and self.spot.cave then GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4) end
+  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
   GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)
   if #names > 1 then
     GameTooltip:AddLine("Different nodes can spawn here.", 0.6, 0.6, 0.6, true)
@@ -437,10 +439,12 @@ end)
 
 function ns.RefreshPins()
   wait, dirty = 0, true
+  if ns.RefreshHud then ns.RefreshHud() end
 end
 ns.OnSpotsChanged = function()
   ns.RefreshPins()
   if ns.RefreshMap then ns.RefreshMap() end
+  if ns.RefreshHud then ns.RefreshHud() end
   if ns.ShineChanged then ns.ShineChanged() end
   if ns.OnSettingsChanged then ns.OnSettingsChanged() end
 end
