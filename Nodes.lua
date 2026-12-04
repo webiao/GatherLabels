@@ -30,6 +30,14 @@ ns.CATEGORIES = {
   { key = "treasure", label = "Treasure", fallbackIcon = "Interface\\Icons\\INV_Box_02" },
 }
 
+-- Shared category ring colours used across minimap pins, world map, and Farm HUD.
+ns.RING_COLORS = {
+  herb = { 0.35, 0.95, 0.35 },
+  ore = { 1.0, 0.78, 0.25 },
+  fish = { 0.35, 0.85, 1.0 },
+  treasure = { 1.0, 0.85, 0.35 },
+}
+
 local HERBS = {
   { "Peacebloom", 2447 }, { "Silverleaf", 765 }, { "Earthroot", 2449 },
   { "Mageroyal", 785 }, { "Briarthorn", 2450 }, { "Stranglekelp", 3820 },

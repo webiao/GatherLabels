@@ -6,12 +6,7 @@ local _, ns = ...
 -- Fishing & Treasure, plus the red/grey skill filters in Settings (ns.IsDrawn).
 
 local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
-local RING_COLORS = {
-  herb = { 0.35, 0.95, 0.35 },
-  ore = { 1.0, 0.78, 0.25 },
-  fish = { 0.35, 0.85, 1.0 },
-  treasure = { 1.0, 0.85, 0.35 },
-}
+local RING_COLORS = ns.RING_COLORS
 
 local overlay, routeLayer
 local hooked = false

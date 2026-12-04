@@ -5,12 +5,7 @@ local _, ns = ...
 
 local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
 local COVER_DIST_SQ = 225 -- 15 yards
-local RING_COLORS = {
-  herb = { 0.35, 0.95, 0.35 },
-  ore = { 1.0, 0.78, 0.25 },
-  fish = { 0.35, 0.85, 1.0 },
-  treasure = { 1.0, 0.85, 0.35 },
-}
+local RING_COLORS = ns.RING_COLORS
 
 local pins, used = {}, 0
 
@@ -133,6 +128,7 @@ local function GetPin(i)
   local pin = pins[i]
   if pin then return pin end
   pin = CreateFrame("Frame", nil, Minimap)
+  pin._glMinimapChild = true
   pin:SetFrameLevel(Minimap:GetFrameLevel() + 2)
   pin.icon = pin:CreateTexture(nil, "ARTWORK")
   pin.icon:SetAllPoints()
@@ -429,6 +425,15 @@ driver:SetScript("OnUpdate", function(_, elapsed)
   if wait > 0 then return end
   wait = 0.1
   if not Minimap:IsVisible() then return end
+  if ns.HudMinimapMounted and ns.HudMinimapMounted() then
+    if used > 0 then
+      used = 0
+      for i = 1, #pins do
+        if pins[i]:IsShown() then pins[i]:Hide() end
+      end
+    end
+    return
+  end
   -- Read once per check and handed to Update(), not asked for again.
   local continent, x, y = ns.PlayerWorldPos()
   local facing, radius = ns.MinimapFacing(), ns.MinimapRadius()
@@ -443,10 +448,12 @@ end)
 
 function ns.RefreshPins()
   wait, dirty = 0, true
+  if ns.RefreshHud then ns.RefreshHud() end
 end
 ns.OnSpotsChanged = function()
   ns.RefreshPins()
   if ns.RefreshMap then ns.RefreshMap() end
+  if ns.RefreshHud then ns.RefreshHud() end
   if ns.ShineChanged then ns.ShineChanged() end
   if ns.OnSettingsChanged then ns.OnSettingsChanged() end
 end

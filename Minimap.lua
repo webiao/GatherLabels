@@ -15,7 +15,9 @@ local function UpdatePosition()
 end
 
 local function OnClick(_, mouseButton)
-  if IsShiftKeyDown() then
+  if IsControlKeyDown and IsControlKeyDown() then
+    if ns.ToggleHud then ns.ToggleHud() end
+  elseif IsShiftKeyDown() then
     ns.ToggleShine()
   elseif mouseButton == "RightButton" then
     ns.Set("enabled", not ns.db.enabled)
@@ -72,6 +74,7 @@ local function Build()
       { "Left-click", "Settings" },
       { "Right-click", "Icons on or off" },
       { "Shift-click", "Sparkle the nearest node" },
+      { "Ctrl-click", "Farm HUD on or off" },
       { "Drag", "Move this button" },
     })
     local mapID = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))

@@ -8,4 +8,7 @@
   <Binding name="GATHERLABELS_SKIP" category="ADDONS">
     GatherLabels_SkipStop()
   </Binding>
+  <Binding name="GATHERLABELS_HUD" category="ADDONS">
+    GatherLabels_ToggleHud()
+  </Binding>
 </Bindings>

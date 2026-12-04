@@ -17,6 +17,7 @@ Scan.lua
 Pins.lua
 Route.lua
 Map.lua
+Hud.lua
 Mark.lua
 Glow.lua
 Tracker.lua
