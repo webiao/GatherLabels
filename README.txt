@@ -117,13 +117,16 @@ farming route, comes first. While it's on, it uses the game's map pin.
 CLOSE-UP GLOW
 -------------
 
-Walk up to a herb, a vein, a chest or your fishing bobber and it lights up
-in its own colour: green herbs, copper ore, blue chests, teal fishing
-pools, a red bobber. Only the one node the game picks in front of you
+Walk up to a herb, a vein, a chest, a creature you can skin or your
+fishing bobber and it lights up in its own colour: green herbs, copper
+ore, red-brown skinning, blue chests, teal fishing pools, a red bobber. Only the one node the game picks in front of you
 glows (from up to 15 yards). The light is dim while it's still out of
 reach, flashes the moment you can gather it, and turns grey when you
 can't (your skill is too low, or the game refuses it for now). Its name
-shows under it in the game's skill colour.
+shows under it in the game's skill colour, with the skill it needs
+(Herbalism, Mining, Skinning, Fishing or Lockpicking) and its auction
+value if you have a price addon (Goldwright, AuctionMaster, Auctionator or
+TradeSkillMaster). "Show skill" and "Show AH value" switch those lines off.
 
 Everything is on the Glow tab: on/off, seven styles (Halo, Beacon,
 Sparkle, Ground ring, Embers, Power aura, and Icon, which shows a plain
@@ -144,7 +147,7 @@ The Map tab (/glabels map) can show your saved spots and your farming
 route on the world map, with labels, rings, numbered stops and a route
 preview for any zone. It's all off until you turn it on. Pins follow
 the same Herbs and Ore / Fishing and Treasure ticks and skill filters as
-the minimap. Click a pin for the arrow; right-click goes up a map level.
+the minimap. Click a pin for the arrow.
 
 
 SKILL LEVELS
@@ -182,6 +185,15 @@ Mining the same vein more than once counts as one node. The session
 carries on across logins until you click Reset. The value uses auction
 prices if you have Auctionator or TradeSkillMaster, otherwise what a vendor
 pays. Turn the panel on or off in Settings, or with /glabels session.
+  - The - / + button (or /glabels compact) shrinks it to one line.
+  - The || button (or /glabels pause) pauses the clock. With "Auto-pause
+    when AFK or idle" (on by default) it pauses by itself when you go AFK
+    or gather nothing for 5 minutes, and carries on at your next node.
+  - Drag the bottom-right corner to resize it (right-click the corner to
+    go back to the normal size). Scroll the loot list with the mouse wheel.
+  - Hover the panel for nodes, fish and value per zone.
+  - "Print loot value in chat" (off by default, or /glabels lootchat)
+    prints one line after each node with what it gave and what it's worth.
 
 
 FARMING ROUTE
@@ -199,6 +211,48 @@ The more spots you've seen in a zone, the better the route. Untick nodes
 you don't want before starting, or tick "Hide nodes my skill is too low
 for".
 Stop it with the button, by right-clicking the arrow, or /glabels stop.
+Shift-click the arrow (or /glabels skip) to skip a stop, Ctrl-click it (or
+/glabels reverse) to go round the other way. Key Bindings has keys for
+starting/stopping the route and skipping a stop.
+The Map tab has more route settings: turn farming routes off altogether,
+keep the route inside your zone (on by default), favour the most valuable
+nodes, skip cave spots, and rebuild the route by itself after you find a
+few new spots.
+
+
+FARM HUD
+--------
+
+The HUD tab (or /glabels hud, Ctrl-click the minimap button, or a key in
+Key Bindings) shows a see-through radar in the middle of your screen,
+turning with you: your saved spots, the dots Gather Labels reads off the
+minimap on WoW Forever (with a yellow dot), and your farming route, with a
+brass compass ring. You can't click it, so it never gets in the way. Pick
+its size, range and opacity, hide the names, the route or the compass,
+and hide it in combat. Off until you turn it on. It is an overlay only:
+your minimap stays where it is.
+
+
+SEARCH, PRESETS AND SPOT HISTORY
+--------------------------------
+
+The Herbs and Ore and Fishing and Treasure tabs have a filter box, and
+one-click presets: "My Profs" (only the gathering professions you have),
+"Skill-ups" (only nodes that still give skill points) and "Valuable" (the
+most valuable nodes). Presets change your ticks, so use All to go back.
+The This Zone tab has a search box too; press Enter to jump to a zone.
+Hover a saved spot to see how often you gathered it, when you last did,
+and what it gave you.
+
+
+SHARING AND BACKUP
+------------------
+
+Settings, "Import / Export" (or /glabels export, /glabels import) gives you
+a text code of your saved spots for this zone or all of them. Copy it to
+back up your spots or give them to a friend, and paste one to add theirs.
+"Share new spots with guild & party" (off by default) quietly swaps newly
+found spots with guild and group members who also use Gather Labels.
 
 
 GAME VERSIONS
@@ -321,7 +375,8 @@ a short explanation.
   - Herbs and Ore / Fishing and Treasure: switch between the two pairs of
     lists.
   - Start farming route / Stop farming route.
-  - Forget all spots: deletes every saved spot (asks first).
+  - Forget all spots: deletes every saved spot (asks first). It sits in
+    Settings, under Saved spots, away from the route button.
 
 
 CHAT COMMANDS
@@ -332,6 +387,14 @@ CHAT COMMANDS
 /glabels minimap         Show or hide the minimap button
 /glabels route           Start a farming route in this zone
 /glabels stop            Stop the farming route
+/glabels skip            Skip to the next route stop
+/glabels reverse         Go round the route the other way
+/glabels hud             Turn the Farm HUD on or off
+/glabels compact         One-line session tracker on or off
+/glabels pause           Pause or resume the session clock
+/glabels lootchat        Loot value in chat on or off
+/glabels export          Back up or share your saved spots
+/glabels import          Paste spots someone gave you
 /glabels shine           Turn the sparkle on the nearest node on or off
 /glabels glow            Turn the close-up glow on or off
 /glabels glow test       Show the glow in the middle of the screen

@@ -511,7 +511,7 @@ end
 local function PlacePanel()
   panel:ClearAllPoints()
   local p = ns.db.trackerPoint
-  if p then
+  if type(p) == "table" and type(p[1]) == "string" and type(p[2]) == "number" and type(p[3]) == "number" then
     panel:SetPoint(p[1], UIParent, p[1], p[2], p[3])
   else
     panel:SetPoint("RIGHT", UIParent, "RIGHT", -40, 120)

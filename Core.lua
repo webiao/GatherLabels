@@ -78,8 +78,7 @@ local DEFAULTS = {
   hudRoute = true,  -- draw active farming route on HUD
   hudCompass = true,-- cardinal markers and range rings
   hudCombat = true, -- auto-hide HUD in combat
-  hudLiveDots = true, -- project Blizzard's transparent Minimap tracking dots onto HUD
-  hudSeamless = false, -- hide rings/compass/arrow/blobs while keeping nodes & live Find icons
+  hudSeamless = false, -- hide rings, compass and centre arrow; nodes and route stay
   -- Guild / party spot sync (Sync.lua) - opt-in, off by default
   shareSpots = false,
 }

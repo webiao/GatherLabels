@@ -781,12 +781,9 @@ local function BuildHudPage(page)
   page.hudCheck = S.Check(page, "Enable transparent Farm HUD", nil,
     function(on) ns.Set("hudEnabled", on) end,
     "Shows a click-through brass & gold compass radar in the middle of your screen, rotating with your facing.")
-  page.hudLiveDotsCheck = S.Check(page, "Show live tracking dots (Find Herbs/Ore)", nil,
-    function(on) ns.Set("hudLiveDots", on) end,
-    "Projects Blizzard's transparent Minimap tracking layer onto the HUD so real-time Find Herbs / Find Minerals / Find Treasure golden dots appear in the center of your screen. Automatically restores your Minimap when hidden or in combat.")
-  page.hudSeamlessCheck = S.Check(page, "Seamless mode (no rings, compass or blobs)", nil,
+  page.hudSeamlessCheck = S.Check(page, "Seamless mode (no rings or compass)", nil,
     function(on) ns.Set("hudSeamless", on) end,
-    "Hides the brass rings, compass letters, center arrow and quest blobs — leaving your saved nodes and live Find Herbs / Find Minerals / Find Treasure icons floating seamlessly over the world.")
+    "Hides the brass rings, compass letters and centre arrow, leaving only the node icons and the route floating over the world.")
   page.hudLabelsCheck = S.Check(page, "Show node names on HUD", nil,
     function(on) ns.Set("hudLabels", on) end)
   page.hudRouteCheck = S.Check(page, "Show farming route on HUD", nil,
@@ -795,7 +792,7 @@ local function BuildHudPage(page)
     function(on) ns.Set("hudCompass", on) end)
   page.hudCombatCheck = S.Check(page, "Hide HUD in combat", nil,
     function(on) ns.Set("hudCombat", on) end)
-  S.Stack({ page.hudCheck, page.hudLiveDotsCheck, page.hudSeamlessCheck, page.hudLabelsCheck, page.hudRouteCheck, page.hudCompassCheck, page.hudCombatCheck }, 0, -20)
+  S.Stack({ page.hudCheck, page.hudSeamlessCheck, page.hudLabelsCheck, page.hudRouteCheck, page.hudCompassCheck, page.hudCombatCheck }, 0, -20)
 
   page.hudNote = S.Help(page, "", W)
   page.hudNote:SetPoint("TOPLEFT", 0, -224)
@@ -1071,7 +1068,6 @@ function ns.OnSettingsChanged()
   if h then
     local seamless = db.hudSeamless and true or false
     h.hudCheck:SetChecked(db.hudEnabled and true or false)
-    h.hudLiveDotsCheck:SetChecked(seamless or db.hudLiveDots ~= false)
     h.hudSeamlessCheck:SetChecked(seamless)
     h.hudLabelsCheck:SetChecked(db.hudLabels ~= false)
     h.hudRouteCheck:SetChecked(db.hudRoute ~= false)
@@ -1079,7 +1075,6 @@ function ns.OnSettingsChanged()
     h.hudCombatCheck:SetChecked(db.hudCombat ~= false)
     local hudAlpha = db.hudEnabled and 1 or 0.45
     local nonSeamlessAlpha = (db.hudEnabled and not seamless) and 1 or 0.45
-    h.hudLiveDotsCheck:SetAlpha(nonSeamlessAlpha)
     h.hudSeamlessCheck:SetAlpha(hudAlpha)
     h.hudLabelsCheck:SetAlpha(hudAlpha)
     h.hudRouteCheck:SetAlpha(hudAlpha)
@@ -1089,15 +1084,13 @@ function ns.OnSettingsChanged()
     h.rangeSlider:Sync(db.hudRange or 160)
     h.alphaSlider:Sync(db.hudAlpha or 75)
     h.sizeSlider:SetAlpha(hudAlpha)
-    h.rangeSlider:SetAlpha((db.hudEnabled and not seamless and db.hudLiveDots == false) and 1 or 0.45)
+    h.rangeSlider:SetAlpha(hudAlpha)
     h.alphaSlider:SetAlpha(hudAlpha)
     if h.hudNote then
       if seamless then
-        h.hudNote:SetText("Seamless mode: zero rings, compass, center arrow or quest blobs — only your saved nodes and live Find Herbs / Find Minerals / Find Treasure icons floating cleanly over the world.")
-      elseif db.hudLiveDots ~= false then
-        h.hudNote:SetText("Live golden tracking dots from Find Herbs / Find Minerals / Find Treasure are projected directly from the Minimap (zoom controls range). Your Minimap returns to the corner automatically when HUD is off or in combat.")
+        h.hudNote:SetText("Seamless mode: no rings, compass or centre arrow, only the node icons and your route floating over the world.")
       else
-        h.hudNote:SetText("Pure overlay mode: never touches Blizzard's Minimap, displaying your saved spots and active farming route at your chosen HUD range.")
+        h.hudNote:SetText("Shows your saved spots, the dots Gather Labels reads off the minimap (WoW Forever, yellow) and your farming route. Your minimap stays exactly where it is.")
       end
     end
   end
