@@ -7,7 +7,7 @@ local frame
 
 -- Scrollable list of node names, each with a tick, its icon and how many
 -- spots are saved for it.
-local ROWS, ROW_HEIGHT = 15, 24
+local ROWS, ROW_HEIGHT = 14, 24
 
 local function NodeList(parent, category, width)
   local box = S.Box(parent)
@@ -45,7 +45,21 @@ local function NodeList(parent, category, width)
   box.position:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", -2, -3)
 
   function box:Refresh(counts)
-    local names = ns.NamesFor(category)
+    local allNames = ns.NamesFor(category)
+    local q = self.page and self.page.searchQuery or ""
+    q = q:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    local names
+    if q == "" then
+      names = allNames
+    else
+      names = {}
+      for _, name in ipairs(allNames) do
+        local short = ns.SHORT_NAMES and ns.SHORT_NAMES[name]
+        if name:lower():find(q, 1, true) or (short and short:lower():find(q, 1, true)) then
+          names[#names + 1] = name
+        end
+      end
+    end
     local maxOffset = math.max(0, #names - ROWS)
     self.offset = math.min(math.max(self.offset, 0), maxOffset)
     for i, row in ipairs(self.rows) do
@@ -229,6 +243,16 @@ local function BuildSettingsPage(page)
   forget:SetPoint("TOPLEFT", x, -340)
   forget:SetScript("OnClick", ShowForgetConfirm)
   page.forgetButton = forget
+  local syncBtn = S.Button(page, "Import / Export", 120, "Import / Export",
+    "Copy or paste a compact GL1 string to back up or share saved spots. Also /glabels export and /glabels import.")
+  syncBtn:SetPoint("LEFT", forget, "RIGHT", 6, 0)
+  syncBtn:SetScript("OnClick", function()
+    if ns.ShowSyncDialog then ns.ShowSyncDialog("export") end
+  end)
+  page.shareCheck = S.Check(page, "Share new spots with guild & party", nil,
+    function(on) ns.Set("shareSpots", on) end,
+    "Quietly exchanges newly discovered spot locations with guildmates and party members who also use Gather Labels. Off by default.")
+  page.shareCheck:SetPoint("TOPLEFT", x, -368)
 
   S.Header(page, "Session tracker", x, -398, RW)
   page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
@@ -356,20 +380,51 @@ end
 
 local function BuildListPage(page, def)
   local width = 284
+  local totalW = width * 2 + 18
+  local cats = { def[1], def[2] }
+  page.searchQuery = ""
+  page.search = S.SearchInput(page, 210, "Filter nodes...", function(text)
+    page.searchQuery = text or ""
+    for _, key in ipairs(cats) do
+      local list = frame.lists[key]
+      if list then list.offset = 0 end
+    end
+    ns.OnSettingsChanged()
+  end)
+  page.search:SetPoint("TOPLEFT", 6, -2)
+
+  local valuable = S.Button(page, "Valuable", 78, "Valuable preset",
+    "Ticks the highest-value nodes in this tab based on Auction House / vendor prices.")
+  valuable:SetPoint("TOPLEFT", totalW - 78, 0)
+  valuable:SetScript("OnClick", function() ns.ApplyPreset(cats, "valuable") end)
+
+  if def[1] == "herb" and ns.SkillApplies() then
+    local skillups = S.Button(page, "Skill-ups", 78, "Skill-ups preset",
+      "Ticks only herbs and ore that currently give gathering skill points (orange, yellow, green).")
+    skillups:SetPoint("RIGHT", valuable, "LEFT", -4, 0)
+    skillups:SetScript("OnClick", function() ns.ApplyPreset(cats, "skillups") end)
+
+    local myProfs = S.Button(page, "My Profs", 78, "My Professions preset",
+      "Ticks only the gathering profession(s) this character knows (Herbalism / Mining).")
+    myProfs:SetPoint("RIGHT", skillups, "LEFT", -4, 0)
+    myProfs:SetScript("OnClick", function() ns.ApplyPreset(cats, "profs") end)
+  end
+
   for col = 1, 2 do
     local key = def[col]
     local label
     for _, c in ipairs(ns.CATEGORIES) do if c.key == key then label = c.label end end
     local x = (col - 1) * (width + 18)
-    S.Header(page, label, x, -4, width - 132)
+    S.Header(page, label, x, -36, width - 132)
     local none = S.Button(page, "None", 60)
-    none:SetPoint("TOPLEFT", x + width - 60, 0)
+    none:SetPoint("TOPLEFT", x + width - 60, -32)
     none:SetScript("OnClick", function() ns.SetCategoryShown(key, false) end)
     local all = S.Button(page, "All", 60)
     all:SetPoint("RIGHT", none, "LEFT", -4, 0)
     all:SetScript("OnClick", function() ns.SetCategoryShown(key, true) end)
     local list = NodeList(page, key, width)
-    list:SetPoint("TOPLEFT", x, -28)
+    list:SetPoint("TOPLEFT", x, -60)
+    list.page = page
     frame.lists[key] = list
   end
 end
@@ -509,7 +564,7 @@ end
 local function ZoneScrollList(parent, x, y, width, rows)
   local rowH = 24
   local box = S.Box(parent)
-  box:SetSize(width, math.max(190, rows * rowH + 10))
+  box:SetSize(width, math.max(150, rows * rowH + 10))
   box:SetPoint("TOPLEFT", x, y)
   box.offset = 0
   box.items = {}
@@ -587,15 +642,17 @@ local function ZoneScrollList(parent, x, y, width, rows)
   return box
 end
 
-local function FillZoneNodes(box, names)
+local function FillZoneNodes(box, names, query)
   box:ClearItems()
   if names then
     for i = 1, #names do
       local name = names[i]
-      local need, _, color = ns.SkillInfo(name)
-      local text = need and (name .. "  |cff" .. color .. need .. "|r") or name
-      local dim = ((ns.TooLow and ns.TooLow(name)) or (ns.IsGrey and ns.IsGrey(name))) and 0.5 or 1
-      box:AddItem(ns.Icon(name), text, dim)
+      if not query or query == "" or name:lower():find(query, 1, true) then
+        local need, _, color = ns.SkillInfo(name)
+        local text = need and (name .. "  |cff" .. color .. need .. "|r") or name
+        local dim = ((ns.TooLow and ns.TooLow(name)) or (ns.IsGrey and ns.IsGrey(name))) and 0.5 or 1
+        box:AddItem(ns.Icon(name), text, dim)
+      end
     end
   end
   box:Render()
@@ -605,10 +662,8 @@ local function BuildZonePage(page)
   local W = 284
   page.zoneTitle = S.Label(page, "", "GameFontNormalLarge")
   page.zoneTitle:SetPoint("TOPLEFT", 0, 0)
-  page.zoneTitle:SetSize(430, 18)
+  page.zoneTitle:SetSize(360, 18)
   page.zoneTitle:SetJustifyH("LEFT")
-  page.zoneSub = S.Help(page, "Herbs, ore and fish known in this zone (reference only).", 430)
-  page.zoneSub:SetPoint("TOPLEFT", 0, -20)
 
   local function StepZone(dir)
     local ids = GetSortedZoneIDs()
@@ -624,6 +679,31 @@ local function BuildZonePage(page)
     page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
     ns.OnSettingsChanged()
   end
+  page.StepZone = StepZone
+
+  page.zoneQuery = ""
+  page.search = S.SearchInput(page, 210, "Search zone or node...", function(text)
+    page.zoneQuery = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
+    page:Refresh()
+  end, function(text)
+    local q = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if q == "" then return end
+    for _, id in ipairs(GetSortedZoneIDs()) do
+      if ZoneDisplayName(id):lower():find(q, 1, true) then
+        selectedZoneMapID = id
+        page.search:SetText("")
+        page.zoneQuery = ""
+        page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
+        ns.OnSettingsChanged()
+        return
+      end
+    end
+  end)
+  page.search:SetPoint("TOPLEFT", 6, -24)
+
+  page.zoneSub = S.Help(page, "Type to filter nodes, press Enter to jump to a zone.", 350)
+  page.zoneSub:SetPoint("LEFT", page.search, "RIGHT", 10, 0)
 
   page.nextBtn = S.Button(page, ">", 28, "Next zone", "Browse next zone")
   page.nextBtn:SetPoint("TOPRIGHT", 0, 0)
@@ -641,15 +721,15 @@ local function BuildZonePage(page)
   page.prevBtn:SetPoint("RIGHT", page.hereBtn, "LEFT", -4, 0)
   page.prevBtn:SetScript("OnClick", function() StepZone(-1) end)
 
-  S.Header(page, "Herbs", 0, -44, W)
-  page.herbsBox = ZoneScrollList(page, 0, -68, W, 7)
+  S.Header(page, "Herbs", 0, -52, W)
+  page.herbsBox = ZoneScrollList(page, 0, -74, W, 6)
 
-  S.Header(page, "Ore", 0, -264, W)
-  page.oresBox = ZoneScrollList(page, 0, -288, W, 7)
+  S.Header(page, "Ore", 0, -254, W)
+  page.oresBox = ZoneScrollList(page, 0, -276, W, 6)
 
   local RX = W + 18
-  S.Header(page, "Fishing", RX, -44, W)
-  page.fishBox = ZoneScrollList(page, RX, -68, W, 16)
+  S.Header(page, "Fishing", RX, -52, W)
+  page.fishBox = ZoneScrollList(page, RX, -74, W, 15)
 
   function page:Refresh()
     local curMap = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
@@ -662,15 +742,18 @@ local function BuildZonePage(page)
     end
     page.hereBtn:SetAlpha((selectedZoneMapID and selectedZoneMapID ~= curMap) and 1 or 0.5)
 
+    local q = page.zoneQuery
     local z = activeMapID and ns.ZONE_DATA and ns.ZONE_DATA[activeMapID]
-    FillZoneNodes(page.herbsBox, z and z.herbs)
-    FillZoneNodes(page.oresBox, z and z.ores)
+    FillZoneNodes(page.herbsBox, z and z.herbs, q)
+    FillZoneNodes(page.oresBox, z and z.ores, q)
 
     page.fishBox:ClearItems()
     if z and z.pools then
       for i = 1, #z.pools do
         local name = z.pools[i]
-        page.fishBox:AddItem(ns.Icon(name), name .. "  |cff70c8e0(pool)|r", 1)
+        if not q or q == "" or name:lower():find(q, 1, true) then
+          page.fishBox:AddItem(ns.Icon(name), name .. "  |cff70c8e0(pool)|r", 1)
+        end
       end
     end
     if z and z.fish then
@@ -682,7 +765,9 @@ local function BuildZonePage(page)
         local fname = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(f[2]))
           or (GetItemInfo and GetItemInfo(f[2]))
           or f[1]
-        page.fishBox:AddItem(icon, fname, 1)
+        if not q or q == "" or fname:lower():find(q, 1, true) then
+          page.fishBox:AddItem(icon, fname, 1)
+        end
       end
     end
     page.fishBox:Render()
@@ -762,7 +847,9 @@ local function Build()
   frame:SetScript("OnShow", function() SelectTab(frame.tab or 1) end)
   frame:HookScript("OnHide", function()
     if forgetConfirm then forgetConfirm:Hide() end
+    if frame.focusRing then frame.focusRing:Hide() end
   end)
+  frame.focusRing = S.FocusRing(frame)
   frame.topHelp = S.Help(frame.attic, "", 540)
   frame.topHelp:SetPoint("LEFT", 6, -2)
 
@@ -798,6 +885,42 @@ local function Build()
   local labels = {}
   for i, def in ipairs(TABS) do labels[i] = def.label end
   S.Tabs(frame, labels, SelectTab)
+
+  -- Taint-safe gamepad navigation: LB/RB tabs, B close, D-Pad list/zone browsing.
+  S.AttachGamepad(frame, {
+    onTabStep = function(dir)
+      local nextIdx = (((frame.tab or 1) - 1 + dir) % #TABS) + 1
+      SelectTab(nextIdx)
+      if frame.skinTabs and frame.skinTabs[nextIdx] then
+        frame.focusRing:Target(frame.skinTabs[nextIdx])
+      end
+    end,
+    onBack = function()
+      if forgetConfirm and forgetConfirm:IsShown() then
+        forgetConfirm:Hide()
+        return true
+      end
+    end,
+    onVertical = function(dir)
+      for _, list in pairs(frame.lists) do
+        if list:IsVisible() then
+          list.offset = list.offset + dir * 3
+          ns.OnSettingsChanged()
+        end
+      end
+      if frame.zonePage and frame.zonePage:IsVisible() then
+        frame.zonePage.herbsBox.offset = frame.zonePage.herbsBox.offset + dir * 2
+        frame.zonePage.oresBox.offset = frame.zonePage.oresBox.offset + dir * 2
+        frame.zonePage.fishBox.offset = frame.zonePage.fishBox.offset + dir * 3
+        frame.zonePage:Refresh()
+      end
+    end,
+    onHorizontal = function(dir)
+      if frame.zonePage and frame.zonePage:IsVisible() and frame.zonePage.StepZone then
+        frame.zonePage.StepZone(dir)
+      end
+    end,
+  })
 end
 
 function ns.OnSettingsChanged()
@@ -838,6 +961,22 @@ function ns.OnSettingsChanged()
   page.animCheck:SetChecked(db.shineAnim)
   local counts, total, here = ns.CountSpots()
   page.stats:SetText(string.format("All spots: |cffffffff%d|r\nOn this continent: |cffffffff%d|r", total, here))
+  if page.shareCheck then
+    page.shareCheck:SetChecked(db.shareSpots and true or false)
+    local received = ns.SyncReceivedCount and ns.SyncReceivedCount() or 0
+    if page.syncStats then
+      page.syncStats:SetText(received > 0
+        and string.format("Received %d shared spot%s this session.", received, received == 1 and "" or "s")
+        or "Use /glabels export or /glabels import anytime.")
+    end
+  end
+  if frame.footer then
+    if C_GamePad and C_GamePad.IsEnabled and C_GamePad.IsEnabled() then
+      frame.footer:SetText("v" .. S.Version() .. "  \194\183  LB/RB Tabs  \194\183  B Close")
+    else
+      frame.footer:SetText("Version " .. S.Version() .. "  \194\183  by SlimyTaco")
+    end
+  end
   if frame.tab and frame.tab > 1 then
     for _, list in pairs(frame.lists) do
       if list:IsVisible() then list:Refresh(counts) end

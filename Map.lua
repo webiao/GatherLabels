@@ -173,6 +173,7 @@ local function PinOnEnter(self)
   if self.spot and self.spot.cave then
     GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4)
   end
+  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
   local playerContinent = ns.PlayerWorldPos and ns.PlayerWorldPos()
   if playerContinent and playerContinent == self.continent then
     GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)

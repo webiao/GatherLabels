@@ -80,6 +80,8 @@ local DEFAULTS = {
   hudCombat = true, -- auto-hide HUD in combat
   hudLiveDots = true, -- project Blizzard's transparent Minimap tracking dots onto HUD
   hudSeamless = false, -- hide rings/compass/arrow/blobs while keeping nodes & live Find icons
+  -- Guild / party spot sync (Sync.lua) - opt-in, off by default
+  shareSpots = false,
 }
 
 local PREFIX = ns.Skin.Prefix("Gather Labels", "Interface\\Icons\\INV_Misc_Flower_02")
@@ -330,12 +332,55 @@ local function CanonFishPool(name)
   end
 end
 
+-- Non-English clients: lazily map localized item names from the game client back
+-- to canonical node names so skill levels, short names, icons and AH prices work.
+local localeMap, localeComplete, localeAttempts, localeLastBuild = nil, false, 0, 0
+local IS_NON_ENGLISH = GetLocale and (GetLocale() ~= "enUS" and GetLocale() ~= "enGB")
+
+local function ResolveLocalized(name)
+  if not IS_NON_ENGLISH or type(name) ~= "string" or name == "" then return nil end
+  local now = GetTime and GetTime() or 0
+  if not localeComplete and localeAttempts < 3 and (not localeMap or (now - localeLastBuild) >= 30) then
+    localeAttempts = localeAttempts + 1
+    localeLastBuild = now
+    localeMap = localeMap or {}
+    local getName = (C_Item and C_Item.GetItemNameByID) or (GetItemInfo and function(id) return (GetItemInfo(id)) end)
+    local missing = 0
+    if getName then
+      for _, c in ipairs(ns.CATEGORIES) do
+        for _, canonName in ipairs(ns.NODE_LIST[c.key] or {}) do
+          local node = ns.NODES[canonName]
+          if node and node.item and node.item > 0 then
+            local ok, loc = pcall(getName, node.item)
+            if ok and type(loc) == "string" and loc ~= "" then
+              local low = loc:lower()
+              if not localeMap[low] then localeMap[low] = canonName end
+            else
+              missing = missing + 1
+            end
+          end
+        end
+      end
+    end
+    localeComplete = (missing == 0)
+  end
+  if not localeMap then return nil end
+  local low = name:lower()
+  if localeMap[low] then return localeMap[low] end
+  -- Prefix/substring match for ore veins & localized variants (e.g. "Kupfervorkommen")
+  for loc, canonName in pairs(localeMap) do
+    if #loc >= 4 and low:find(loc, 1, true) then
+      return canonName
+    end
+  end
+end
+
 local canon, canonCount = {}, 0
 function ns.Canon(name)
   if ns.NODES[name] or ns.db.learned[name] then return name end
   local base = canon[name]
   if base == nil then
-    base = CanonFishPool(name) or false
+    base = CanonFishPool(name) or ResolveLocalized(name) or false
     if not base then
       for _, modern in ipairs(ns.MODERN) do
         if name:find(modern, 1, true) then
@@ -508,7 +553,7 @@ end
 
 -- Record that node `name` was seen at x, y. exact = gathered there.
 -- cave: true/false when known (indoors: a cave or building), nil if not.
-local function AddSighting(continent, x, y, name, category, exact, cave)
+local function AddSighting(continent, x, y, name, category, exact, cave, fromSync)
   local db = ns.db
   db.spots[continent] = db.spots[continent] or {}
   local cells = db.spots[continent]
@@ -529,16 +574,107 @@ local function AddSighting(continent, x, y, name, category, exact, cave)
       local zm = ns.ZoneMap()
       if zm then spot.m = zm end
     end
-    if isNew and ns.OnSpotsChanged then ns.OnSpotsChanged() end
-    return
+    if isNew and ns.OnSpotsChanged and not ns.bulkImport then ns.OnSpotsChanged() end
+    return spot, false
   end
   local spotMap = exact and ns.ZoneMap and ns.ZoneMap() or nil
   local created = { x = x, y = y, c = category, n = { [name] = now }, last = name, e = exact or nil, cave = cave or nil, m = spotMap }
   Insert(cells, created)
+  -- Imports and shared spots don't rebuild the route or redraw per spot.
+  if ns.bulkImport then return created, true end
   if ns.OnSpotsChanged then ns.OnSpotsChanged() end
-  if ns.OnRouteNewSpot then ns.OnRouteNewSpot(continent, x, y, name, cave, created) end
+  if not fromSync and ns.OnRouteNewSpot then ns.OnRouteNewSpot(continent, x, y, name, cave, created) end
+  if not fromSync and ns.OnSyncNewSpot then ns.OnSyncNewSpot(continent, x, y, name, category, cave) end
+  return created, true
 end
 ns.AddSighting = AddSighting
+
+local MAX_SPOT_DROPS = 6
+
+function ns.RecordSpotGather(continent, x, y, category)
+  local cells = ns.db and ns.db.spots and ns.db.spots[continent]
+  if not cells then return end
+  local spot = FindSpot(cells, x, y, category)
+  if not spot then return end
+  spot.g = (spot.g or 0) + 1
+  spot.lt = time()
+end
+
+function ns.RecordSpotLoot(continent, x, y, category)
+  local cells = ns.db and ns.db.spots and ns.db.spots[continent]
+  if not cells or not GetNumLootItems then return end
+  local spot = FindSpot(cells, x, y, category)
+  if not spot then return end
+  local count = GetNumLootItems() or 0
+  if count <= 0 then return end
+  spot.d = spot.d or {}
+  local keys = 0
+  for _ in pairs(spot.d) do keys = keys + 1 end
+  for slot = 1, count do
+    local link = GetLootSlotLink and GetLootSlotLink(slot)
+    local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+    if id then
+      local _, _, quantity = GetLootSlotInfo(slot)
+      local qty = tonumber(quantity) or 1
+      if spot.d[id] then
+        spot.d[id] = spot.d[id] + qty
+      elseif keys < MAX_SPOT_DROPS then
+        spot.d[id] = qty
+        keys = keys + 1
+      end
+    end
+  end
+end
+
+local function FormatAgo(seconds)
+  if seconds < 60 then return "just now" end
+  if seconds < 3600 then return math.floor(seconds / 60) .. "m ago" end
+  if seconds < 86400 then return math.floor(seconds / 3600) .. "h ago" end
+  return math.floor(seconds / 86400) .. "d ago"
+end
+
+local QUALITY_HEX = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000" }
+ns.QUALITY_HEX = QUALITY_HEX
+
+-- Shared spot history lines for minimap & world map tooltips (DRY).
+local dropScratch = {}
+function ns.AppendSpotHistory(tooltip, spot)
+  if not spot then return end
+  if spot.g and spot.g > 0 then
+    local line = string.format("Gathered %dx", spot.g)
+    if spot.lt then
+      line = line .. " (" .. FormatAgo(math.max(0, time() - spot.lt)) .. ")"
+    end
+    tooltip:AddLine(line, 0.72, 0.67, 0.56)
+  end
+  if spot.d then
+    wipe(dropScratch)
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    for id, qty in pairs(spot.d) do
+      local iname, quality = nil, 1
+      if getInfo then
+        local ok, n, _, q = pcall(getInfo, id)
+        if ok and type(n) == "string" and n ~= "" then iname, quality = n, tonumber(q) or 1 end
+      end
+      if iname then
+        dropScratch[#dropScratch + 1] = { name = iname, qty = qty, q = quality }
+      end
+    end
+    if #dropScratch > 0 then
+      table.sort(dropScratch, function(a, b)
+        if a.q ~= b.q then return a.q > b.q end
+        return a.qty > b.qty
+      end)
+      local parts = {}
+      for i = 1, math.min(#dropScratch, 4) do
+        local d = dropScratch[i]
+        local hex = QUALITY_HEX[d.q] or "ffffff"
+        parts[i] = "|cff" .. hex .. d.name .. "|r x" .. d.qty
+      end
+      tooltip:AddLine("Drops: " .. table.concat(parts, ", "), 0.72, 0.67, 0.56, true)
+    end
+  end
+end
 
 -- How many spots are saved per node name, and in total.
 function ns.CountSpots()
@@ -828,8 +964,9 @@ events:SetScript("OnEvent", function(_, event, ...)
         local name, category, alreadyLooted = pending.name, pending.category, pending.looted
         pending = nil
         local continent, x, y = RecordNodeAtPlayer(name, category)
+        if continent then ns.RecordSpotGather(continent, x, y, category) end
         ns.lastGatherCastTime = GetTime()
-        lastGather = { name = name, time = GetTime(), looted = alreadyLooted }
+        lastGather = { name = name, category = category, continent = continent, x = x, y = y, time = GetTime(), looted = alreadyLooted }
         if ns.OnGathered then ns.OnGathered(name, continent, x, y) end
         return
       end
@@ -847,9 +984,11 @@ events:SetScript("OnEvent", function(_, event, ...)
     -- For nodes we didn't know, use the icon of what they gave.
     local hasItems = not GetNumLootItems or GetNumLootItems() > 0
     if lastGather and not lastGather.looted and GetTime() - lastGather.time < 5 and hasItems then
-      local name = lastGather.name
-      lastGather.looted = true
+      local g = lastGather
+      local name = g.name
+      g.looted = true
       lastGather = nil
+      if g.continent then ns.RecordSpotLoot(g.continent, g.x, g.y, g.category) end
       if ns.OnGatherLoot then ns.OnGatherLoot(name) end
       if name then
         local known = ns.NODES[name] and ns.NODES[name].item > 0
@@ -945,6 +1084,82 @@ function ns.SetCategoryShown(category, on)
   if ns.ShineChanged then ns.ShineChanged() end
 end
 
+local function PresetNodePrice(name)
+  if ns.NodePrice then return ns.NodePrice(name) or 0 end
+  local node = ns.NODES and ns.NODES[name]
+  local id = node and node.item
+  if not id or id <= 0 then return 0 end
+  local gw = _G.Goldwright
+  if gw and gw.ItemData and gw.pack ~= nil then
+    local ok, data = pcall(gw.ItemData, id)
+    if ok and type(data) == "table" then
+      local p = data.market or data.min
+      if type(p) == "number" and p > 0 then return p end
+    end
+  end
+  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
+    local ok, p = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "GatherLabels", id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  if TSM_API and TSM_API.GetCustomPriceValue then
+    local ok, p = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  if GetAuctionBuyout then
+    local ok, p = pcall(GetAuctionBuyout, id)
+    if ok and type(p) == "number" and p > 0 then return p end
+  end
+  local sell = C_Item and C_Item.GetItemInfo and select(11, C_Item.GetItemInfo(id))
+    or (GetItemInfo and select(11, GetItemInfo(id)))
+  return (type(sell) == "number" and sell > 0) and sell or 0
+end
+
+-- Quick 1-click filter presets ("profs", "skillups", "valuable").
+function ns.ApplyPreset(categories, mode)
+  if not ns.db or not categories then return end
+  if mode == "profs" then
+    for _, cat in ipairs(categories) do
+      local have = (cat == "herb" or cat == "ore") and ((ns.SkillRank and ns.SkillRank(cat)) or 0) > 0
+      local on = (cat ~= "herb" and cat ~= "ore") or have
+      for _, name in ipairs(ns.NamesFor(cat)) do
+        ns.db.hidden[name] = (not on) or nil
+      end
+    end
+  elseif mode == "skillups" then
+    for _, cat in ipairs(categories) do
+      for _, name in ipairs(ns.NamesFor(cat)) do
+        local _, have, color = ns.SkillInfo and ns.SkillInfo(name)
+        local keep = true
+        if have ~= nil then
+          keep = (color == "ff8040" or color == "ffff00" or color == "40c040")
+        end
+        ns.db.hidden[name] = (not keep) or nil
+      end
+    end
+  elseif mode == "valuable" then
+    for _, cat in ipairs(categories) do
+      local names = ns.NamesFor(cat)
+      local priced = {}
+      for _, name in ipairs(names) do
+        local p = PresetNodePrice(name)
+        if p > 0 then priced[#priced + 1] = { name = name, price = p } end
+      end
+      if #priced > 0 then
+        table.sort(priced, function(a, b) return a.price > b.price end)
+        local cutoff = priced[math.max(1, math.min(#priced, math.ceil(#priced * 0.4)))].price
+        for _, name in ipairs(names) do
+          local keep = PresetNodePrice(name) >= cutoff
+          ns.db.hidden[name] = (not keep) or nil
+        end
+      end
+    end
+  end
+  if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+  if ns.RefreshPins then ns.RefreshPins() end
+  if ns.RefreshMap then ns.RefreshMap() end
+  if ns.ShineChanged then ns.ShineChanged() end
+end
+
 SLASH_GATHERLABELS1 = "/glabels"
 SLASH_GATHERLABELS2 = "/gatherlabels"
 SlashCmdList.GATHERLABELS = function(msg)
@@ -988,6 +1203,8 @@ SlashCmdList.GATHERLABELS = function(msg)
     if ns.ToggleSessionPause then ns.ToggleSessionPause() end
   elseif msg == "reset" then
     ns.ResetSession()
+  elseif msg == "export" or msg == "import" then
+    if ns.ShowSyncDialog then ns.ShowSyncDialog(msg) end
   elseif msg == "scantest" then
     ns.ScanTest()
   elseif msg == "scanmode direct" or msg == "scanmode move" then
@@ -1000,6 +1217,7 @@ SlashCmdList.GATHERLABELS = function(msg)
       .. "/glabels route starts a farming route in this zone, /glabels stop ends it, /glabels skip or reverse adjusts it. "
       .. "/glabels hud toggles the transparent center-screen Farm HUD. "
       .. "/glabels session shows or hides the session tracker, /glabels reset starts a new session. "
+      .. "/glabels export or /glabels import opens spot backup and sharing. "
       .. "/glabels shine turns the sparkle on the nearest node on or off. "
       .. "/glabels glow turns the close-up glow on or off, /glabels glow test shows it, /glabels glow debug says what it sees.")
   else

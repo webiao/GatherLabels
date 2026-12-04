@@ -107,6 +107,7 @@ local function PinOnEnter(self)
   end
   if self.level then GameTooltip:AddLine(self.level == "above" and "Above you" or "Below you", 1, 0.82, 0) end
   if self.spot and self.spot.cave then GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4) end
+  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
   GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)
   if #names > 1 then
     GameTooltip:AddLine("Different nodes can spawn here.", 0.6, 0.6, 0.6, true)

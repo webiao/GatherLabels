@@ -10,6 +10,7 @@ local SKILL_LINE = { herb = 182, ore = 186, skin = 393, fish = 356, lockpicking 
 local SKILL_SPELL = { herb = 2366, ore = 2575, skin = 8613, fish = 7620, lockpicking = 1804 }
 local SKILL_NAME = { herb = "Herbalism", ore = "Mining", skin = "Skinning", fish = "Fishing", lockpicking = "Lockpicking" }
 
+
 local function LocalizedSkillName(category)
   if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
     local ok, info = pcall(C_SkillInfo.GetSkillLineInfoByID, SKILL_LINE[category])
