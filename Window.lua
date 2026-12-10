@@ -211,36 +211,36 @@ local function BuildSettingsPage(page)
   page.slider = S.Slider(page, "Icon size", RW - 12, 10, 24, 1,
     function(v) return tostring(v) end,
     function(v) if ns.db.iconSize ~= v then ns.Set("iconSize", v) end end)
-  page.slider:SetPoint("TOPLEFT", x + 6, -46)
+  page.slider:SetPoint("TOPLEFT", x + 6, -42)
   local DETAIL_NAMES = { "Lightest", "Normal", "Most exact" }
   page.detail = S.Slider(page, "Scan detail", RW - 12, 1, 3, 1,
     function(v) return DETAIL_NAMES[v] or "" end,
     function(v) if ns.db.scanDetail ~= v then ns.Set("scanDetail", v) end end)
-  page.detail:SetPoint("TOPLEFT", x + 6, -104)
+  page.detail:SetPoint("TOPLEFT", x + 6, -96)
   S.Tip(page.detail, "Scan detail", "Lightest is easiest on the game. Most exact catches dots right at the minimap's edge.")
 
   -- 1.8.0: the sparkle only shows near the node (same as Quest Glint).
   page.range = S.Slider(page, "Sparkle only closer than", RW - 12, 20, 150, 5,
     function(v) return v .. " yd" end,
     function(v) if ns.db.shineRange ~= v then ns.Set("shineRange", v) end end)
-  page.range:SetPoint("TOPLEFT", x + 6, -162)
+  page.range:SetPoint("TOPLEFT", x + 6, -150)
   S.Tip(page.range, "Sparkle only closer than", "The star over a node shows once you're this close. Farther away, the arrow still points the way.")
   page.animCheck = S.Check(page, "Sparkle moves", nil,
     function(on) ns.Set("shineAnim", on) end, "The star twinkles and a faint ring ripples out. Off: a still star.")
-  page.animCheck:SetPoint("TOPLEFT", x, -212)
+  page.animCheck:SetPoint("TOPLEFT", x, -198)
 
-  S.Header(page, "Saved spots", x, -244, RW)
+  S.Header(page, "Saved spots", x, -228, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -264)
+  page.stats:SetPoint("TOPLEFT", x, -248)
   page.stats:SetSpacing(3)
   local hint = S.Help(page, ns.ScannerAvailable()
     and "Turn on Find Herbs, Find Minerals, Find Fish or Find Treasure. Click an icon on the minimap for an arrow to it."
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
-  hint:SetPoint("TOPLEFT", x, -298)
+  hint:SetPoint("TOPLEFT", x, -278)
   local forget = S.Button(page, "Forget all spots", 124, "Forget all spots",
     "Wipes every saved spot, for all your characters. Asks first.")
-  forget:SetPoint("TOPLEFT", x, -340)
+  forget:SetPoint("TOPLEFT", x, -320)
   forget:SetScript("OnClick", ShowForgetConfirm)
   page.forgetButton = forget
   local syncBtn = S.Button(page, "Import / Export", 120, "Import / Export",
@@ -252,19 +252,22 @@ local function BuildSettingsPage(page)
   page.shareCheck = S.Check(page, "Share new spots with guild & party", nil,
     function(on) ns.Set("shareSpots", on) end,
     "Quietly exchanges newly discovered spot locations with guildmates and party members who also use Gather Labels. Off by default.")
-  page.shareCheck:SetPoint("TOPLEFT", x, -368)
+  page.shareCheck:SetPoint("TOPLEFT", x, -346)
 
-  S.Header(page, "Session tracker", x, -398, RW)
+  S.Header(page, "Session tracker", x, -376, RW)
   page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
     function(on) ns.Set("trackerCompact", on) end,
     "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
   page.autoPauseCheck = S.Check(page, "Auto-pause when AFK or idle", nil,
     function(on) ns.Set("trackerAutoPause", on) end,
     "Pauses the session clock automatically when AFK or after 5 minutes without gathering, resuming on your next node.")
+  page.resetLogoutCheck = S.Check(page, "Reset session on logout", nil,
+    function(on) ns.Set("trackerResetOnLogout", on) end,
+    "Starts a fresh gathering session each time you log in (keeps your current session across /reload).")
   page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
     function(on) ns.Set("chatLootValue", on) end,
     "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
-  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -418)
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.resetLogoutCheck, page.chatLootCheck }, x, -396)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
@@ -945,6 +948,7 @@ function ns.OnSettingsChanged()
   if page.compactCheck then
     page.compactCheck:SetChecked(db.trackerCompact and true or false)
     page.autoPauseCheck:SetChecked(db.trackerAutoPause ~= false)
+    page.resetLogoutCheck:SetChecked(db.trackerResetOnLogout ~= false)
     page.chatLootCheck:SetChecked(db.chatLootValue and true or false)
   end
   page.shineCheck:SetChecked(db.autoShine)
