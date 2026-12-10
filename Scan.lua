@@ -283,6 +283,7 @@ local function Finish(continent)
   local prevCount = ns.liveDots and #ns.liveDots or 0
   local dots = Dots(sweep.hits, sweep.step, IsIndoors and IsIndoors())
   sweep = nil
+  ns.liveSweepCount = (ns.liveSweepCount or 0) + 1
   if #dots > 0 then
     ns.liveDots = dots
     ns.liveContinent = continent
