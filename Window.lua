@@ -163,6 +163,12 @@ local function BuildSettingsPage(page)
     function(on) ns.Set("showSaved", on) end, "Spots you've found before show faded while nothing has spawned there.")
   page.ringModeCheck = S.Check(page, "Hollow rings for saved spots", nil,
     function(on) ns.Set("ringMode", on) end, "Draws hollow rings instead of filled icons on saved spots so live yellow tracking dots stay visible inside.")
+  page.roundCheck = S.Check(page, "Round icons", nil,
+    function(on) ns.Set("roundIcons", on) end, "Node icons are round instead of square, on the minimap, world map and HUD.")
+  page.pickedCheck = S.Check(page, "Hide nodes I just picked", nil,
+    function(on) ns.Set("hidePicked", on) end,
+    "After you gather a herb, vein or chest, its icon hides (minimap, map, HUD, route) for a while, "
+    .. "or until the minimap shows a node there again. /glabels picked 15 sets the minutes (2 to 60).")
   page.hideAboveCheck = S.Check(page, "Hide red nodes (skill too low)", nil,
     function(on) ns.Set("hideAbove", on) end,
     "Hides herbs and ore on the minimap that require a higher gathering skill than you have.")
@@ -179,7 +185,7 @@ local function BuildSettingsPage(page)
   page.hideAboveCheck:SetShown(ns.SkillApplies())
   page.hideGreyCheck:SetShown(ns.SkillApplies())
   local y = S.Stack({ page.enabledCheck, page.labelsCheck, page.shortCheck, page.hoverCheck, page.scanCheck,
-    page.disableScanCheck, page.savedCheck, page.ringModeCheck, page.hideAboveCheck, page.hideGreyCheck, page.minimapCheck }, 0, -20)
+    page.disableScanCheck, page.savedCheck, page.ringModeCheck, page.roundCheck, page.pickedCheck, page.hideAboveCheck, page.hideGreyCheck, page.minimapCheck }, 0, -20)
 
   y = y - 6
   S.Header(page, "While gathering", 0, y, W)
@@ -840,7 +846,7 @@ end
 
 local function Build()
   frame = S.Window({ name = "GatherLabelsFrame", title = "Gather Labels",
-    icon = "Interface\\Icons\\INV_Misc_Flower_02", width = 640, height = 610 })
+    icon = "Interface\\Icons\\INV_Misc_Flower_02", width = 640, height = 662 })
   frame:SetScript("OnShow", function() SelectTab(frame.tab or 1) end)
   frame:HookScript("OnHide", function()
     if forgetConfirm then forgetConfirm:Hide() end
@@ -938,6 +944,8 @@ function ns.OnSettingsChanged()
   page.detail:SetAlpha(scanAlpha)
   page.savedCheck:SetChecked(db.showSaved)
   page.ringModeCheck:SetChecked(db.ringMode)
+  page.pickedCheck:SetChecked(db.hidePicked)
+  page.roundCheck:SetChecked(db.roundIcons)
   page.hideAboveCheck:SetChecked(db.hideAbove)
   page.hideGreyCheck:SetChecked(db.hideGrey)
   page.markCheck:SetChecked(db.worldMark)

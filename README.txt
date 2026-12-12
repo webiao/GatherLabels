@@ -46,6 +46,12 @@ you a node is there right now. Together: dot plus icon means "that herb is
 there now"; an icon with no dot under it means someone already picked it
 (or it hasn't respawned yet).
 
+When YOU pick a node, its icon hides (minimap, world map, HUD, route and
+sparkle) for 10 minutes, or until the minimap shows a node on that spot
+again, whichever comes first. A vein with ore left keeps its yellow dot,
+so it still shows. Setting "Hide nodes I just picked" (on by default);
+/glabels picked 15 sets the minutes (2 to 60).
+
 Some spots can spawn different nodes (for example copper or tin). The icon
 shows the one you saw there last. Hover the icon to see everything that
 has spawned there.
@@ -354,6 +360,10 @@ a short explanation.
     (Peacebloom), SL (Silverleaf), Cu (Copper Vein) or Mith (Mithril
     Deposit), on the minimap and the world map. Hover for the full name.
   - Learn a spot when I hover its dot on the minimap: on by default.
+  - Round icons: on by default. Off gives the old square icons.
+  - Hide nodes I just picked: on by default. Hides a node's icon after you
+    gather it, for 10 minutes (/glabels picked N for 2 to 60) or until
+    the minimap shows a node there again.
   - Show minimap button.
   - Icon size: 10 to 24.
   - WoW Forever only:

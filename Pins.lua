@@ -169,6 +169,8 @@ end
 -- Name to show for a spot: the node seen there last, unless it's switched
 -- off, then the most recent one that is switched on.
 local function ShownName(spot)
+  -- 1.13.0: you gathered it and it can't be back yet (Core ns.IsPicked).
+  if spot.pk and ns.IsPicked(spot) then return nil end
   if spot.last and spot.n[spot.last] and ns.IsDrawn(spot.last) then return spot.last end
   local best, bestTime
   for name, seen in pairs(spot.n) do
@@ -260,11 +262,12 @@ local function Update(continent, px, py, facing, radius)
     end
     local liveEnd = numCandidates
 
-    -- Saved spots: all of them when the scanner has no live dots; on Forever
-    -- with live dots only if asked for, faded, and not where a dot was just read.
+    -- Saved spots: all of them when the scanner can't tell; on Forever, where
+    -- the scanner just read the minimap (1.13.1: also when it found no dot at
+    -- all), only if asked for, faded, and not where a dot was just read.
     local cells = db.spots[continent]
-    if cells and (not hasLive or db.showSaved) then
-      local alpha = hasLive and 0.5 or 1
+    local trust = ns.ScanTrust and ns.ScanTrust(continent)
+    if cells and (trust or not hasLive or db.showSaved) then
       local cell = ns.CELL
       local minCX, maxCX = math.floor((px - radius) / cell), math.floor((px + radius) / cell)
       local minCY, maxCY = math.floor((py - radius) / cell), math.floor((py + radius) / cell)
@@ -275,8 +278,11 @@ local function Update(continent, px, py, facing, radius)
             for k = 1, #list do
               local spot = list[k]
               local name = ShownName(spot)
-              if name and not IsCoveredBy(spot.x, spot.y, liveEnd) then
-                AddCandidate(spot.x, spot.y, name, spot, alpha, nil, false)
+              -- Checked = the minimap shows this kind and had no dot here.
+              local checked
+              if trust then checked = trust[spot.c] or false else checked = hasLive end
+              if name and (db.showSaved or not checked) and not IsCoveredBy(spot.x, spot.y, liveEnd) then
+                AddCandidate(spot.x, spot.y, name, spot, checked and 0.5 or 1, nil, false)
               end
             end
           end
@@ -376,6 +382,7 @@ local function Update(continent, px, py, facing, radius)
             pin.icon:SetTexture(tex)
           end
         end
+        ns.SetRound(pin, db.roundIcons)
         local isCave = (not useRing) and c.spot and c.spot.cave and true or false
         if pin._cave ~= isCave then
           pin._cave = isCave
