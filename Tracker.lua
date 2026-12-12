@@ -3,7 +3,7 @@ local _, ns = ...
 -- Session tracker: a small panel counting the nodes you gather and what they
 -- gave you, how long you've been at it, nodes per hour and what the loot is
 -- worth. Supports compact 1-line mode, manual/AFK auto-pause, and per-zone
--- stats on hover. The session carries on across logins until you press Reset.
+-- stats on hover. Starts a fresh session on login by default (keeps across /reload).
 
 local DEFAULT_MAX_ITEMS = 8
 local ROW_HEIGHT = 17
@@ -739,13 +739,19 @@ function ns.OnGatherLoot()
   if session then CountLoot() end
 end
 
-function ns.ResetSession()
+local function ResetSessionState(silent)
   ns.db.session = NewSession()
   session = ns.db.session
   lastNode, runningSince, paused, autoPaused, lastActivity, scrollOffset = nil, nil, false, false, 0, 0
   lootVersion = lootVersion + 1
   Refresh()
-  ns.Print("New gathering session started.")
+  if not silent then
+    ns.Print("New gathering session started.")
+  end
+end
+
+function ns.ResetSession()
+  ResetSessionState(false)
 end
 
 local function ReadIsFishingLoot()
@@ -753,9 +759,11 @@ local function ReadIsFishingLoot()
 end
 
 local fishingLootDone = false
+local handledInitialLogin = false
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("LOOT_READY")
 events:RegisterEvent("LOOT_OPENED")
@@ -778,8 +786,22 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     lastActivity = GetTime()
     if Started() then runningSince = lastActivity end
     UpdateShown()
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    if not handledInitialLogin then
+      handledInitialLogin = true
+      if ns.db and ns.db.trackerResetOnLogout ~= false then
+        local isInitialLogin, isReloadingUi = arg1, arg2
+        local shouldReset = isInitialLogin == true
+          or (isInitialLogin == nil and isReloadingUi == nil
+            and (not session or not session.logoutTime or (time() - session.logoutTime) > 15))
+        if shouldReset then
+          ResetSessionState(true)
+        end
+      end
+    end
   elseif event == "PLAYER_LOGOUT" and session then
     session.elapsed = Elapsed()
+    session.logoutTime = time()
     runningSince = nil
   elseif event == "LOOT_CLOSED" then
     fishingLootDone = false

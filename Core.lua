@@ -30,6 +30,7 @@ local DEFAULTS = {
   tracker = true,     -- show the gathering session panel
   trackerCompact = false,
   trackerAutoPause = true,
+  trackerResetOnLogout = true, -- start a fresh gathering session on login (keeps session across /reload)
   chatLootValue = false, -- print gathered loot value & session total in chat
   worldMark = true,   -- sparkle in the world on the node the arrow points to
   autoShine = false,  -- sparkle the nearest node in range by itself
