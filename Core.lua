@@ -22,6 +22,9 @@ local DEFAULTS = {
   scanDetail = 2,     -- 1 lightest .. 3 most exact
   showSaved = false,  -- WoW Forever: also show saved spots with no dot now
   ringMode = false,   -- draw hollow rings on saved spots so tracking dots stay visible inside
+  roundIcons = true,  -- 1.13.1: round node icons (minimap, world map, HUD)
+  hidePicked = true,  -- 1.13.0: hide a saved spot after you gather it, until it can be back
+  pickedMinutes = 10, -- 1.13.0: how long a picked spot stays hidden (2..60, /glabels picked N)
   hideAbove = false,  -- hide nodes your gathering skill is too low for
   hideGrey = false,   -- hide nodes that no longer give skill-ups (grey)
   tracker = true,     -- show the gathering session panel
@@ -114,6 +117,7 @@ local function InitDB()
   Clamp("hudSize", 160, 420)
   Clamp("hudRange", 80, 300)
   Clamp("hudAlpha", 20, 100)
+  Clamp("pickedMinutes", 2, 60)
   if type(db.shineRange) ~= "number" then db.shineRange = DEFAULTS.shineRange end
   db.shineRange = math.max(20, math.min(150, math.floor(db.shineRange + 0.5)))
   ns.db = db
@@ -458,6 +462,52 @@ end
 -- Asked by the pins, the arrow, the sparkle and the scanner, often in the
 -- same frame; worked out once per frame (GetTime() is the frame's time).
 local posTime, posContinent, posX, posY
+-- 1.13.1: round icons. A circle mask on the icon (and the map's dark
+-- backing); the brown cave frame becomes a brown ring. Cheap to call on
+-- every redraw: does nothing unless the setting changed for this pin.
+local ROUND_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local CAVE_RING = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
+function ns.SetRound(pin, on, caveAlpha)
+  on = on and true or false
+  if pin._round == on then return end
+  if not (pin.CreateMaskTexture and pin.icon and pin.icon.AddMaskTexture) then return end
+  pin._round = on
+  local mask = pin.roundMask
+  if not mask then
+    mask = pin:CreateMaskTexture()
+    mask:SetTexture(ROUND_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    if pin.bg then
+      mask:SetPoint("TOPLEFT", pin, "TOPLEFT", -1, 1)
+      mask:SetPoint("BOTTOMRIGHT", pin, "BOTTOMRIGHT", 1, -1)
+    else
+      mask:SetAllPoints(pin)
+    end
+    pin.roundMask = mask
+  end
+  if on then
+    pin.icon:AddMaskTexture(mask)
+    if pin.bg then pin.bg:AddMaskTexture(mask) end
+  else
+    pin.icon:RemoveMaskTexture(mask)
+    if pin.bg then pin.bg:RemoveMaskTexture(mask) end
+  end
+  local border = pin.caveBorder
+  if border then
+    border:ClearAllPoints()
+    if on then
+      border:SetTexture(CAVE_RING)
+      border:SetVertexColor(0.85, 0.55, 0.25, caveAlpha or 1)
+      border:SetPoint("TOPLEFT", -4, 4)
+      border:SetPoint("BOTTOMRIGHT", 4, -4)
+    else
+      border:SetColorTexture(0.55, 0.35, 0.15, caveAlpha or 1)
+      border:SetVertexColor(1, 1, 1, 1)
+      border:SetPoint("TOPLEFT", -2, 2)
+      border:SetPoint("BOTTOMRIGHT", 2, -2)
+    end
+  end
+end
+
 function ns.PlayerWorldPos()
   local now = GetTime()
   if now == posTime then return posContinent, posX, posY end
@@ -560,6 +610,13 @@ local function AddSighting(continent, x, y, name, category, exact, cave, fromSyn
   local now = time()
   if spot then
     local isNew = not spot.n[name]
+    -- 1.13.0: the minimap shows a node here again, so it is back (or still
+    -- has ore left): stop hiding it. Not in the first minute after the pick,
+    -- while the game may still be taking the old dot away.
+    if spot.pk and not exact and not fromSync and now - spot.pk >= 60 then
+      spot.pk = nil
+      isNew = true
+    end
     spot.n[name] = now
     spot.last = name
     if cave ~= nil then spot.cave = cave or nil end
@@ -597,6 +654,26 @@ function ns.RecordSpotGather(continent, x, y, category)
   if not spot then return end
   spot.g = (spot.g or 0) + 1
   spot.lt = time()
+  -- 1.13.0: picked; its saved icon hides for a while (ns.IsPicked).
+  spot.pk = spot.lt
+  if ns.OnSpotsChanged then ns.OnSpotsChanged() end
+  if ns.db.hidePicked and C_Timer and C_Timer.After then
+    C_Timer.After((ns.db.pickedMinutes or 10) * 60 + 1, function()
+      if ns.OnSpotsChanged then ns.OnSpotsChanged() end
+    end)
+  end
+end
+
+-- 1.13.0: true while a spot you gathered is hidden (it's been picked and
+-- can't be back yet). Clears itself once the time is up.
+function ns.IsPicked(spot)
+  local pk = spot.pk
+  if not pk then return false end
+  local db = ns.db
+  if not db.hidePicked then return false end
+  if time() - pk < (db.pickedMinutes or 10) * 60 then return true end
+  spot.pk = nil
+  return false
 end
 
 function ns.RecordSpotLoot(continent, x, y, category)
@@ -1062,6 +1139,9 @@ function ns.Set(key, value)
   if (key == "autoShine" or key == "worldMark" or key == "shineRange" or key == "hideAbove" or key == "hideGrey") and ns.ShineChanged then ns.ShineChanged() end
   if (key == "shineRange" or key == "shineAnim") and ns.SparkleChanged then ns.SparkleChanged() end
   if (key:find("^glow") or key == "showValue") and ns.GlowChanged then ns.GlowChanged(key) end
+  if key == "roundIcons" and ns.RefreshMap then ns.RefreshMap() end
+  if key == "roundIcons" and ns.RefreshHud then ns.RefreshHud() end
+  if (key == "hidePicked" or key == "pickedMinutes") and ns.OnSpotsChanged then ns.OnSpotsChanged() end
   if (key:find("^map") or key:find("^route") or key == "shortNames" or key == "hideAbove" or key == "hideGrey") and ns.RefreshMap then ns.RefreshMap() end
   if key == "routeEnabled" and not value and ns.StopRoute then ns.StopRoute() end
   if (key:find("^hud") or key == "enabled" or key == "ringMode" or key == "shortNames" or key == "hideAbove" or key == "hideGrey") and ns.RefreshHud then ns.RefreshHud() end
@@ -1209,6 +1289,17 @@ SlashCmdList.GATHERLABELS = function(msg)
   elseif msg == "scanmode direct" or msg == "scanmode move" then
     ns.Set("scanMode", msg:match("(%a+)$"))
     ns.Print("Scan mode: " .. ns.db.scanMode .. ".")
+  elseif msg:match("^picked") then
+    local n = tonumber(msg:match("^picked%s+(%d+)"))
+    if n then
+      n = math.max(2, math.min(60, math.floor(n)))
+      ns.Set("pickedMinutes", n)
+      ns.Set("hidePicked", true)
+      ns.Print("Picked nodes hide for " .. n .. " minutes.")
+    else
+      ns.Set("hidePicked", not ns.db.hidePicked)
+      ns.Print("Hide picked nodes " .. (ns.db.hidePicked and ("on (" .. ns.db.pickedMinutes .. " minutes)") or "off") .. ".")
+    end
   elseif msg == "help" then
     ns.Print("/glabels opens Settings. /glabels on|off shows or hides the icons. "
       .. "/glabels minimap shows or hides the minimap button. "
@@ -1217,6 +1308,7 @@ SlashCmdList.GATHERLABELS = function(msg)
       .. "/glabels hud toggles the transparent center-screen Farm HUD. "
       .. "/glabels session shows or hides the session tracker, /glabels reset starts a new session. "
       .. "/glabels export or /glabels import opens spot backup and sharing. "
+      .. "/glabels picked turns hiding picked nodes on or off, /glabels picked 15 sets how many minutes they hide. "
       .. "/glabels shine turns the sparkle on the nearest node on or off. "
       .. "/glabels glow turns the close-up glow on or off, /glabels glow test shows it, /glabels glow debug says what it sees.")
   else

@@ -240,17 +240,37 @@ local lastSpot -- where the last scan was made, to scan less often when nothing 
 local sweepState = { points = nil, index = 1, hits = {}, step = 2, move = false, needSlide = false }
 
 -- No herb, ore, fish or treasure tracking on: no dots to read, so no scans.
-local FIND_SPELLS = { [2383] = true, [2580] = true, [43308] = true, [2481] = true }
+local FIND_SPELLS = { [2383] = "herb", [2580] = "ore", [43308] = "fish", [2481] = "treasure" }
 local findSpellNames
 local tracking = true
+-- 1.13.1: which kinds the game is tracking right now ({ ore = true, ... }),
+-- nil when unknown. Only those kinds can be checked against the minimap.
+local trackedKinds = nil
+local kindsScratch = {}
+local seenAny = false   -- the scanner has read at least one dot (it works here)
+local lastSweepAt = nil -- GetTime() of the last finished sweep
+
+-- 1.13.1: the kinds whose saved spots the minimap can vouch for right now:
+-- the scanner runs, works (has read a dot this session), scanned here in
+-- the last 15 seconds, and the game tracks that kind. nil = can't tell.
+function ns.ScanTrust(continent)
+  if not (seenAny and trackedKinds and tracking and lastSweepAt) then return nil end
+  if ns.liveContinent ~= continent or not ns.ScannerRunning() then return nil end
+  if GetTime() - lastSweepAt > 15 then return nil end
+  return trackedKinds
+end
+
 
 local function CheckTrackingInner()
   local found, active = false, false
+  wipe(kindsScratch)
   for i = 1, C_Minimap.GetNumTrackingTypes() do
     local info = C_Minimap.GetTrackingInfo(i)
-    if info and ((info.spellID and FIND_SPELLS[info.spellID]) or findSpellNames[info.name]) then
+    local kind = info and ((info.spellID and FIND_SPELLS[info.spellID]) or findSpellNames[info.name])
+    if kind then
       found = true
       active = active or info.active
+      if info.active then kindsScratch[kind] = true end
     end
   end
   return found, active
@@ -258,17 +278,23 @@ end
 
 local function UpdateTracking()
   tracking = true
+  trackedKinds = nil
   if not (C_Minimap and C_Minimap.GetNumTrackingTypes and C_Minimap.GetTrackingInfo) then return end
   if not findSpellNames then
     findSpellNames = {}
-    for id in pairs(FIND_SPELLS) do
+    for id, kind in pairs(FIND_SPELLS) do
       local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
-      if name then findSpellNames[name] = true end
+      if name then findSpellNames[name] = kind end
     end
   end
   local ok, found, active = pcall(CheckTrackingInner)
   -- Only stop when the game clearly says none of them is on.
   if ok and found and not active then tracking = false end
+  if ok and found and active then
+    trackedKinds = {}
+    for k in pairs(kindsScratch) do trackedKinds[k] = true end
+  end
+  if ns.RefreshPins then ns.RefreshPins() end
 end
 driver:RegisterEvent("MINIMAP_UPDATE_TRACKING")
 driver:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -283,6 +309,9 @@ local function Finish(continent)
   local prevCount = ns.liveDots and #ns.liveDots or 0
   local dots = Dots(sweep.hits, sweep.step, IsIndoors and IsIndoors())
   sweep = nil
+  lastSweepAt = GetTime()
+  local firstSeen = false
+  if #dots > 0 and not seenAny then seenAny, firstSeen = true, true end
   if #dots > 0 then
     ns.liveDots = dots
     ns.liveContinent = continent
@@ -307,12 +336,18 @@ local function Finish(continent)
   if not lastSpot then lastSpot = {} end
   lastSpot.continent, lastSpot.x, lastSpot.y, lastSpot.radius, lastSpot.facing = continent, sweep_x, sweep_y, radius, facing
   local baseRest = moved and REST or REST_STILL
-  if #dots == 0 then
+  if #dots == 0 and not seenAny and emptySweeps >= 30 then
+    -- 1.13.2: since game build 70862 the minimap only names the dot under
+    -- the real mouse cursor, so sweeps read nothing. Never read a dot this
+    -- session: try only once a minute, to stay light.
+    rest = 60
+  elseif #dots == 0 then
     rest = math.min(MAX_EMPTY_REST, baseRest * math.min(4, emptySweeps))
   else
     rest = baseRest
   end
-  if (prevCount > 0 or #dots > 0) and ns.RefreshPins then
+  -- An empty sweep still redraws: saved spots with no dot now hide (1.13.1).
+  if (prevCount > 0 or #dots > 0 or emptySweeps <= 1 or firstSeen) and ns.RefreshPins then
     ns.RefreshPins()
   end
 end
@@ -456,6 +491,16 @@ function ns.ScanTest()
     return
   end
   ns.ResetScanner()
+  -- 1.13.2: say what could stop the scanner, and show the raw text of a
+  -- dot the scanner doesn't recognise, so a screenshot of chat tells all.
+  local db = ns.db
+  UpdateTracking()
+  local kinds = {}
+  if trackedKinds then for k in pairs(trackedKinds) do kinds[#kinds + 1] = k end end
+  ns.Print(string.format("Scanner: read dots %s, icons %s, tracking %s (%s), combat %s, mouse on a window %s, last dots %d.",
+    db.scan and "on" or "OFF", db.enabled and "on" or "OFF", tracking and "on" or "OFF",
+    #kinds > 0 and table.concat(kinds, ", ") or "no Find spell seen", InCombatLockdown() and "YES" or "no",
+    MouseOnWindow() and "YES" or "no", ns.liveDots and #ns.liveDots or 0))
   local function Run(label)
     local ctx = Context()
     if not ctx then
@@ -464,8 +509,19 @@ function ns.ScanTest()
     end
     local hits, asked, named, blocked = {}, 0, 0, false
     local step = STEPS[2]
+    local raw, rawCount = nil, 0
     for _, p in ipairs(Grid(step)) do
       asked = asked + 1
+      if pcall(Minimap.UpdateMouseoverAtPoint, Minimap, (ctx.cx + p[1]) * ctx.scale, (ctx.cy + p[2]) * ctx.scale) then
+        local ok, data = pcall(C_TooltipInfo.GetMinimapMouseover)
+        if ok and type(data) == "table" and not IsSecret(data) and type(data.lines) == "table" and data.lines[1] then
+          local t = data.lines[1].leftText
+          if type(t) == "string" and not IsSecret(t) and t ~= "" then
+            rawCount = rawCount + 1
+            raw = raw or t:match("^[^\n]*")
+          end
+        end
+      end
       local n = AskAt(ctx, p[1], p[2], hits)
       if n < 0 then
         blocked = true
@@ -478,12 +534,19 @@ function ns.ScanTest()
       return
     end
     local dots = Dots(hits, step, IsIndoors and IsIndoors())
-    local dotNames = {}
+    local dotNames, counts = {}, {}
     for _, dot in ipairs(dots) do
-      dotNames[#dotNames + 1] = dot.name .. (dot.level and (" (" .. dot.level .. ")") or "") .. (dot.cave and " (cave)" or "")
+      local key = dot.name .. (dot.level and (" (" .. dot.level .. ")") or "") .. (dot.cave and " (cave)" or "")
+      if not counts[key] then dotNames[#dotNames + 1] = key end
+      counts[key] = (counts[key] or 0) + 1
+    end
+    for i, key in ipairs(dotNames) do
+      if counts[key] > 1 then dotNames[i] = key .. " x" .. counts[key] end
     end
     ns.Print(string.format("%s: asked %d points, %d answers, %d dots: %s", label, asked, named,
       #dots, #dotNames > 0 and table.concat(dotNames, ", ") or "none"))
+    ns.Print(string.format("%s: the minimap named something at %d points%s", label, rawCount,
+      raw and (', first: "' .. raw:gsub("|", "||") .. '"') or " (none: the game gave no names)."))
   end
   Run("direct")
   SlideUnderMouse()

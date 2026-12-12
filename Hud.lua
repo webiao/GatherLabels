@@ -227,6 +227,7 @@ local function PlacePin(sx, sy, name, spot, alpha, isLive, db)
 
   pin.liveGlow:SetShown(isLive and true or false)
   pin.liveDot:SetShown(isLive and true or false)
+  ns.SetRound(pin, db.roundIcons, 0.9)
   pin.caveBorder:SetShown((not showRing) and pin._isCave)
   pin.label:SetShown(db.hudLabels and true or false)
   pin:Show()

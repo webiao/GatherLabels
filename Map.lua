@@ -395,6 +395,7 @@ local function Redraw()
         pin.ring:Show()
       else
         pin.ring:Hide()
+        ns.SetRound(pin, ns.db.roundIcons)
         pin.bg:Show()
         pin.icon:SetTexture(ns.Icon(s.name))
         pin.icon:Show()
