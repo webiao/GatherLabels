@@ -188,7 +188,9 @@ A small panel (on the right of your screen; drag it anywhere) shows:
   - what it's worth in total and per hour, and
   - what you looted, most first.
 Mining the same vein more than once counts as one node. The session
-carries on across logins until you click Reset. The value uses auction
+starts fresh each time you log in but carries on through /reload
+("Reset session on logout" in Settings, on by default; turn it off to keep
+one session until you click Reset). The value uses auction
 prices if you have Auctionator or TradeSkillMaster, otherwise what a vendor
 pays. Turn the panel on or off in Settings, or with /glabels session.
   - The - / + button (or /glabels compact) shrinks it to one line.
@@ -224,6 +226,11 @@ The Map tab has more route settings: turn farming routes off altogether,
 keep the route inside your zone (on by default), favour the most valuable
 nodes, skip cave spots, and rebuild the route by itself after you find a
 few new spots.
+It also moves on by itself (on by default, "Auto-advance past skipped
+stops"): when you gather a node near the stop, ride past an empty stop, or
+jump ahead to a later stop. "Stop arrival radius" (10 to 60 yards, 25 by
+default) sets how close counts as reaching a stop. "Map pin follows active
+route" (on by default) keeps the game's map pin on the current stop.
 
 
 FARM HUD

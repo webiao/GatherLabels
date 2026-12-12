@@ -312,6 +312,7 @@ local function Finish(continent)
   lastSweepAt = GetTime()
   local firstSeen = false
   if #dots > 0 and not seenAny then seenAny, firstSeen = true, true end
+  ns.liveSweepCount = (ns.liveSweepCount or 0) + 1
   if #dots > 0 then
     ns.liveDots = dots
     ns.liveContinent = continent

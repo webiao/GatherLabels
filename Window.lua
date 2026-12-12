@@ -217,36 +217,36 @@ local function BuildSettingsPage(page)
   page.slider = S.Slider(page, "Icon size", RW - 12, 10, 24, 1,
     function(v) return tostring(v) end,
     function(v) if ns.db.iconSize ~= v then ns.Set("iconSize", v) end end)
-  page.slider:SetPoint("TOPLEFT", x + 6, -46)
+  page.slider:SetPoint("TOPLEFT", x + 6, -42)
   local DETAIL_NAMES = { "Lightest", "Normal", "Most exact" }
   page.detail = S.Slider(page, "Scan detail", RW - 12, 1, 3, 1,
     function(v) return DETAIL_NAMES[v] or "" end,
     function(v) if ns.db.scanDetail ~= v then ns.Set("scanDetail", v) end end)
-  page.detail:SetPoint("TOPLEFT", x + 6, -104)
+  page.detail:SetPoint("TOPLEFT", x + 6, -96)
   S.Tip(page.detail, "Scan detail", "Lightest is easiest on the game. Most exact catches dots right at the minimap's edge.")
 
   -- 1.8.0: the sparkle only shows near the node (same as Quest Glint).
   page.range = S.Slider(page, "Sparkle only closer than", RW - 12, 20, 150, 5,
     function(v) return v .. " yd" end,
     function(v) if ns.db.shineRange ~= v then ns.Set("shineRange", v) end end)
-  page.range:SetPoint("TOPLEFT", x + 6, -162)
+  page.range:SetPoint("TOPLEFT", x + 6, -150)
   S.Tip(page.range, "Sparkle only closer than", "The star over a node shows once you're this close. Farther away, the arrow still points the way.")
   page.animCheck = S.Check(page, "Sparkle moves", nil,
     function(on) ns.Set("shineAnim", on) end, "The star twinkles and a faint ring ripples out. Off: a still star.")
-  page.animCheck:SetPoint("TOPLEFT", x, -212)
+  page.animCheck:SetPoint("TOPLEFT", x, -198)
 
-  S.Header(page, "Saved spots", x, -244, RW)
+  S.Header(page, "Saved spots", x, -228, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -264)
+  page.stats:SetPoint("TOPLEFT", x, -248)
   page.stats:SetSpacing(3)
   local hint = S.Help(page, ns.ScannerAvailable()
     and "Turn on Find Herbs, Find Minerals, Find Fish or Find Treasure. Click an icon on the minimap for an arrow to it."
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
-  hint:SetPoint("TOPLEFT", x, -298)
+  hint:SetPoint("TOPLEFT", x, -278)
   local forget = S.Button(page, "Forget all spots", 124, "Forget all spots",
     "Wipes every saved spot, for all your characters. Asks first.")
-  forget:SetPoint("TOPLEFT", x, -340)
+  forget:SetPoint("TOPLEFT", x, -320)
   forget:SetScript("OnClick", ShowForgetConfirm)
   page.forgetButton = forget
   local syncBtn = S.Button(page, "Import / Export", 120, "Import / Export",
@@ -258,19 +258,22 @@ local function BuildSettingsPage(page)
   page.shareCheck = S.Check(page, "Share new spots with guild & party", nil,
     function(on) ns.Set("shareSpots", on) end,
     "Quietly exchanges newly discovered spot locations with guildmates and party members who also use Gather Labels. Off by default.")
-  page.shareCheck:SetPoint("TOPLEFT", x, -368)
+  page.shareCheck:SetPoint("TOPLEFT", x, -346)
 
-  S.Header(page, "Session tracker", x, -398, RW)
+  S.Header(page, "Session tracker", x, -376, RW)
   page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
     function(on) ns.Set("trackerCompact", on) end,
     "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
   page.autoPauseCheck = S.Check(page, "Auto-pause when AFK or idle", nil,
     function(on) ns.Set("trackerAutoPause", on) end,
     "Pauses the session clock automatically when AFK or after 5 minutes without gathering, resuming on your next node.")
+  page.resetLogoutCheck = S.Check(page, "Reset session on logout", nil,
+    function(on) ns.Set("trackerResetOnLogout", on) end,
+    "Starts a fresh gathering session each time you log in (keeps your current session across /reload).")
   page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
     function(on) ns.Set("chatLootValue", on) end,
     "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
-  S.Stack({ page.compactCheck, page.autoPauseCheck, page.chatLootCheck }, x, -418)
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.resetLogoutCheck, page.chatLootCheck }, x, -396)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
@@ -477,15 +480,22 @@ local function BuildMapPage(page)
   page.routeSkipCavesCheck = S.Check(page, "Skip cave spots in routes", nil,
     function(on) ns.Set("routeSkipCaves", on) end,
     "Omits spots flagged as inside caves or buildings when building a farming route.")
+  page.routeAutoAdvanceCheck = S.Check(page, "Auto-advance past skipped stops", nil,
+    function(on) ns.Set("routeAutoAdvance", on) end,
+    "Automatically moves to the next stop when you gather nearby, ride past an empty spot, or jump ahead to a later stop on the route (no Shift-click needed).")
+  page.routeMapPinCheck = S.Check(page, "Map pin follows active route", nil,
+    function(on) ns.Set("routeMapPin", on) end,
+    "Keeps Blizzard's Map Pin on the current route stop at any distance in the zone, automatically advancing to the next stop and unmarking when the route stops.")
   page.routeAutoRecalcCheck = S.Check(page, "Auto-recalculate on new spots", nil,
     function(on) ns.Set("routeAutoRecalc", on) end,
     "Automatically rebuilds an active farming route after you discover new spots in the current zone.")
   y = S.Stack({ page.routeEnabledCheck, page.routePerZoneCheck, page.routeByValueCheck,
-    page.routeSkipCavesCheck, page.routeAutoRecalcCheck }, 0, y - 20)
+    page.routeSkipCavesCheck, page.routeAutoAdvanceCheck, page.routeMapPinCheck,
+    page.routeAutoRecalcCheck }, 0, y - 20)
   page.routeRecalcSlider = S.Slider(page, "New spots before recalc", W - 16, 1, 20, 1,
     function(v) return v == 1 and "1 spot" or (v .. " spots") end,
     function(v) if ns.db.routeRecalcCount ~= v then ns.Set("routeRecalcCount", v) end end)
-  page.routeRecalcSlider:SetPoint("TOPLEFT", 6, y - 24)
+  page.routeRecalcSlider:SetPoint("TOPLEFT", 6, y - 22)
   S.Tip(page.routeRecalcSlider, "New spots before recalc",
     "How many newly discovered spots in the current zone trigger an automatic route recalculation.")
 
@@ -496,26 +506,33 @@ local function BuildMapPage(page)
   page.iconSize = S.Slider(page, "Map icon size", RW - 12, 10, 24, 1,
     function(v) return tostring(v) end,
     function(v) if ns.db.mapIconSize ~= v then ns.Set("mapIconSize", v) end end)
-  page.iconSize:SetPoint("TOPLEFT", x + 6, -46)
+  page.iconSize:SetPoint("TOPLEFT", x + 6, -42)
 
   page.iconAlpha = S.Slider(page, "Map icon opacity", RW - 12, 30, 100, 5,
     function(v) return v .. "%" end,
     function(v) if ns.db.mapAlpha ~= v then ns.Set("mapAlpha", v) end end)
-  page.iconAlpha:SetPoint("TOPLEFT", x + 6, -104)
+  page.iconAlpha:SetPoint("TOPLEFT", x + 6, -96)
 
   page.routeWidth = S.Slider(page, "Route line thickness", RW - 12, 1, 5, 1,
     function(v) return v .. " px" end,
     function(v) if ns.db.mapRouteWidth ~= v then ns.Set("mapRouteWidth", v) end end)
-  page.routeWidth:SetPoint("TOPLEFT", x + 6, -162)
+  page.routeWidth:SetPoint("TOPLEFT", x + 6, -150)
 
   page.routeAlpha = S.Slider(page, "Route line opacity", RW - 12, 20, 100, 5,
     function(v) return v .. "%" end,
     function(v) if ns.db.mapRouteAlpha ~= v then ns.Set("mapRouteAlpha", v) end end)
-  page.routeAlpha:SetPoint("TOPLEFT", x + 6, -220)
+  page.routeAlpha:SetPoint("TOPLEFT", x + 6, -204)
+
+  page.routeArriveSlider = S.Slider(page, "Stop arrival radius", RW - 12, 10, 60, 5,
+    function(v) return v .. " yd" end,
+    function(v) if ns.db.routeArriveRadius ~= v then ns.Set("routeArriveRadius", v) end end)
+  page.routeArriveSlider:SetPoint("TOPLEFT", x + 6, -258)
+  S.Tip(page.routeArriveSlider, "Stop arrival radius",
+    "How close you need to get to a farming route stop before it automatically advances to the next stop.")
 
   local openMap = S.Button(page, "Open World Map", 140, "World Map",
     "Opens or closes the World Map so you can check how your pins and route look. In Gamepad Mode, use your controller's Map button to avoid UI taint.")
-  openMap:SetPoint("TOPLEFT", x, -264)
+  openMap:SetPoint("TOPLEFT", x, -304)
   openMap:SetScript("OnClick", function()
     if InCombatLockdown and InCombatLockdown() then
       ns.Print("Can't toggle the World Map from Settings during combat. Press your World Map keybind instead.")
@@ -530,15 +547,15 @@ local function BuildMapPage(page)
 
   local legend = S.Help(page,
     "Gold path: active farming route (brightest leg is next). Cyan path: route preview when no route is running.", RW)
-  legend:SetPoint("TOPLEFT", x, -296)
+  legend:SetPoint("TOPLEFT", x, -334)
 
-  S.Header(page, "Tracked nodes", x, -346, RW)
+  S.Header(page, "Tracked nodes", x, -374, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -368)
+  page.stats:SetPoint("TOPLEFT", x, -396)
   page.stats:SetSpacing(3)
   page.filterNote = S.Help(page,
     "Which nodes appear on the World Map comes straight from your checkboxes in Herbs and Ore, Fishing and Treasure, and the red/grey skill filters in Settings. Click a pin on the map to point the arrow at it.", RW)
-  page.filterNote:SetPoint("TOPLEFT", x, -406)
+  page.filterNote:SetPoint("TOPLEFT", x, -432)
 end
 
 local selectedZoneMapID
@@ -953,6 +970,7 @@ function ns.OnSettingsChanged()
   if page.compactCheck then
     page.compactCheck:SetChecked(db.trackerCompact and true or false)
     page.autoPauseCheck:SetChecked(db.trackerAutoPause ~= false)
+    page.resetLogoutCheck:SetChecked(db.trackerResetOnLogout ~= false)
     page.chatLootCheck:SetChecked(db.chatLootValue and true or false)
   end
   page.shineCheck:SetChecked(db.autoShine)
@@ -1055,14 +1073,20 @@ function ns.OnSettingsChanged()
     m.routePerZoneCheck:SetChecked(db.routePerZone ~= false)
     m.routeByValueCheck:SetChecked(db.routeByValue and true or false)
     m.routeSkipCavesCheck:SetChecked(db.routeSkipCaves and true or false)
+    m.routeAutoAdvanceCheck:SetChecked(db.routeAutoAdvance ~= false)
+    m.routeMapPinCheck:SetChecked(db.routeMapPin ~= false)
     m.routeAutoRecalcCheck:SetChecked(db.routeAutoRecalc ~= false)
     local routeOptAlpha = routeOn and 1 or 0.45
     m.routePerZoneCheck:SetAlpha(routeOptAlpha)
     m.routeByValueCheck:SetAlpha(routeOptAlpha)
     m.routeSkipCavesCheck:SetAlpha(routeOptAlpha)
+    m.routeAutoAdvanceCheck:SetAlpha(routeOptAlpha)
+    m.routeMapPinCheck:SetAlpha(routeOptAlpha)
     m.routeAutoRecalcCheck:SetAlpha(routeOptAlpha)
     m.routeRecalcSlider:Sync(db.routeRecalcCount or 5)
     m.routeRecalcSlider:SetAlpha((routeOn and db.routeAutoRecalc ~= false) and 1 or 0.45)
+    m.routeArriveSlider:Sync(db.routeArriveRadius or 25)
+    m.routeArriveSlider:SetAlpha(routeOptAlpha)
     m.iconSize:Sync(db.mapIconSize)
     m.iconAlpha:Sync(db.mapAlpha)
     m.routeWidth:Sync(db.mapRouteWidth)

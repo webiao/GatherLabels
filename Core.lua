@@ -30,6 +30,7 @@ local DEFAULTS = {
   tracker = true,     -- show the gathering session panel
   trackerCompact = false,
   trackerAutoPause = true,
+  trackerResetOnLogout = true, -- start a fresh gathering session on login (keeps session across /reload)
   chatLootValue = false, -- print gathered loot value & session total in chat
   worldMark = true,   -- sparkle in the world on the node the arrow points to
   autoShine = false,  -- sparkle the nearest node in range by itself
@@ -66,12 +67,15 @@ local DEFAULTS = {
   mapRouteWidth = 2,
   mapRouteAlpha = 75,
   -- Farming route options (Route.lua)
-  routeEnabled = true,    -- master toggle for farming routes
-  routePerZone = true,    -- keep farming routes strictly inside the current zone
-  routeByValue = false,   -- prioritize higher AH-value nodes when ordering stops
-  routeSkipCaves = false, -- omit cave/indoor spots from farming routes
-  routeAutoRecalc = true, -- recalculate active route after new zone spots are discovered
-  routeRecalcCount = 5,   -- new spots before auto-recalculating the active route
+  routeEnabled = true,     -- master toggle for farming routes
+  routePerZone = true,     -- keep farming routes strictly inside the current zone
+  routeByValue = false,    -- prioritize higher AH-value nodes when ordering stops
+  routeSkipCaves = false,  -- omit cave/indoor spots from farming routes
+  routeAutoRecalc = true,  -- recalculate active route after new zone spots are discovered
+  routeRecalcCount = 5,    -- new spots before auto-recalculating the active route
+  routeAutoAdvance = true, -- auto-advance past skipped/passed stops or when gathering nearby
+  routeArriveRadius = 25,  -- yards: how close counts as arriving at a farming route stop
+  routeMapPin = true,      -- keep Blizzard's Map Pin on the active farming route stop
   -- Transparent center-screen Farm HUD (Hud.lua) - off by default
   hudEnabled = false,
   hudSize = 260,    -- diameter in px (160..420)
@@ -114,6 +118,7 @@ local function InitDB()
   Clamp("glowBright", 20, 100)
   Clamp("glowRange", 5, 15)
   Clamp("routeRecalcCount", 1, 20)
+  Clamp("routeArriveRadius", 10, 60)
   Clamp("hudSize", 160, 420)
   Clamp("hudRange", 80, 300)
   Clamp("hudAlpha", 20, 100)
@@ -1044,6 +1049,7 @@ events:SetScript("OnEvent", function(_, event, ...)
         ns.lastGatherCastTime = GetTime()
         lastGather = { name = name, category = category, continent = continent, x = x, y = y, time = GetTime(), looted = alreadyLooted }
         if ns.OnGathered then ns.OnGathered(name, continent, x, y) end
+        if ns.OnRouteGathered then ns.OnRouteGathered(continent, x, y) end
         return
       end
     end
@@ -1135,7 +1141,7 @@ function ns.Set(key, value)
   if ns.OnSettingsChanged then ns.OnSettingsChanged() end
   if ns.RefreshPins then ns.RefreshPins() end
   if (key == "tracker" or key == "trackerCompact" or key == "trackerAutoPause") and ns.TrackerSettingsChanged then ns.TrackerSettingsChanged() end
-  if key == "worldMark" and ns.WorldMarkChanged then ns.WorldMarkChanged() end
+  if (key == "worldMark" or key == "routeMapPin") and ns.WorldMarkChanged then ns.WorldMarkChanged() end
   if (key == "autoShine" or key == "worldMark" or key == "shineRange" or key == "hideAbove" or key == "hideGrey") and ns.ShineChanged then ns.ShineChanged() end
   if (key == "shineRange" or key == "shineAnim") and ns.SparkleChanged then ns.SparkleChanged() end
   if (key:find("^glow") or key == "showValue") and ns.GlowChanged then ns.GlowChanged(key) end
