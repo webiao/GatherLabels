@@ -12,8 +12,10 @@ local _, ns = ...
 
 local mine -- { mapID, x, y } of the waypoint Gather Labels placed
 local auto -- { continent, x, y, name } of the nearest node, sparkled by itself (below)
-local want -- { continent, x, y, user } the spot to sparkle once you're close enough
+local want -- { continent, x, y, user, alwaysPin, mapID } the spot to mark/sparkle
 local poke = false -- a new marker: check the sparkle on the next frame
+local placing = false -- true while we are updating/clearing the waypoint ourselves
+local inSparkleRange = false -- true while player is within shineRange of `want`
 
 -- 1.8.0: like Quest Glint, the sparkle (and the game's marker under it) only
 -- shows when you are near the node, so it isn't in your face from across
@@ -26,11 +28,14 @@ end
 local function SamePoint(point)
   if not mine or not point or point.uiMapID ~= mine.mapID then return false end
   local x, y = point.position:GetXY()
-  return math.abs(x - mine.x) < 0.0005 and math.abs(y - mine.y) < 0.0005
+  return math.abs(x - mine.x) < 0.002 and math.abs(y - mine.y) < 0.002
 end
 
 local function ClearCurrentWaypoint()
   if C_Map.HasUserWaypoint() and SamePoint(C_Map.GetUserWaypoint()) then
+    if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+      C_SuperTrack.SetSuperTrackedUserWaypoint(false)
+    end
     C_Map.ClearUserWaypoint()
   end
 end
@@ -38,53 +43,86 @@ end
 -- Take our marker down (the spot stays wanted).
 local function Clear()
   if not mine then return end
+  placing = true
   pcall(ClearCurrentWaypoint)
+  placing = false
   mine = nil
 end
 
 -- Put the game's marker on the wanted spot.
 local function Place()
-  if not want or not ns.db.worldMark or not (C_Map.SetUserWaypoint and C_SuperTrack and UiMapPoint and CreateVector2D) then return end
-  local mapID = ns.ZoneMap and ns.ZoneMap() or C_Map.GetBestMapForUnit("player")
+  if not want or not (ns.db.worldMark or want.alwaysPin)
+      or not (C_Map.SetUserWaypoint and C_SuperTrack and UiMapPoint and CreateVector2D) then return end
+  local mapID = want.mapID or (ns.ZoneMap and ns.ZoneMap()) or C_Map.GetBestMapForUnit("player")
   if not mapID then return end
+  placing = true
   pcall(function()
     -- The sparkle on the nearest node never takes over a pin someone else
-    -- placed (you, or Quest Glint). A node you clicked does.
+    -- placed (you, or Quest Glint). A node you clicked or a farming route does.
     if not want.user and C_Map.HasUserWaypoint() then return end
-    if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(mapID) then return end
+    if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(mapID) then
+      local fallback = (ns.ZoneMap and ns.ZoneMap()) or C_Map.GetBestMapForUnit("player")
+      if not fallback or fallback == mapID or not C_Map.CanSetUserWaypointOnMap(fallback) then return end
+      mapID = fallback
+    end
     local _, pos = C_Map.GetMapPosFromWorldPos(want.continent, CreateVector2D(want.x, want.y), mapID)
     if not pos then return end
     local mx, my = pos:GetXY()
     if mx < 0 or mx > 1 or my < 0 or my > 1 then return end
     C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, mx, my))
     C_SuperTrack.SetSuperTrackedUserWaypoint(true)
-    mine = { mapID = mapID, x = mx, y = my }
+    local actual = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
+    if actual and actual.uiMapID and actual.position and actual.position.GetXY then
+      local ax, ay = actual.position:GetXY()
+      mine = { mapID = actual.uiMapID, x = ax, y = ay }
+    else
+      mine = { mapID = mapID, x = mx, y = my }
+    end
     poke = true -- show it straight away
   end)
+  placing = false
 end
 
--- Show the marker once you're within range, take it down when you walk away.
+-- Show the marker once you're within range (or anywhere in the zone for an
+-- active route pin), and take it down when you leave.
 local function CheckRange()
-  if not want then return end
-  local continent, px, py = ns.PlayerWorldPos()
-  local far = true
-  if continent and continent == want.continent then
-    local d = math.sqrt((want.x - px) ^ 2 + (want.y - py) ^ 2)
-    if mine then far = d > Range() + LEAVE else far = d > Range() end
+  if not want then
+    inSparkleRange = false
+    return
   end
-  if far then Clear() elseif not mine then Place() end
+  local continent, px, py = ns.PlayerWorldPos()
+  local sameContinent = continent ~= nil and continent == want.continent
+  local farSparkle = true
+  if sameContinent then
+    local d = math.sqrt((want.x - px) ^ 2 + (want.y - py) ^ 2)
+    if inSparkleRange then farSparkle = d > Range() + LEAVE else farSparkle = d > Range() end
+  end
+  inSparkleRange = not farSparkle
+  local wantPin = sameContinent and (want.alwaysPin or inSparkleRange)
+  if not wantPin then Clear() elseif not mine then Place() end
 end
 
 function ns.UnmarkInWorld()
   want = nil
+  inSparkleRange = false
   Clear()
 end
 
 -- user: you asked for this node (clicked it, or the farming route).
-function ns.MarkInWorld(continent, x, y, user)
+-- alwaysPin: keep the Map Pin placed even beyond shineRange (farming route).
+function ns.MarkInWorld(continent, x, y, user, alwaysPin, mapID)
   Clear()
-  if not ns.db.worldMark then want = nil return end
-  want = { continent = continent, x = x, y = y, user = user and true or false }
+  inSparkleRange = false
+  local keepPin = alwaysPin and true or false
+  if not (ns.db.worldMark or keepPin) then want = nil return end
+  want = {
+    continent = continent,
+    x = x,
+    y = y,
+    user = user and true or false,
+    alwaysPin = keepPin,
+    mapID = mapID,
+  }
   CheckRange()
 end
 
@@ -264,7 +302,7 @@ watch:SetScript("OnEvent", function(_, event)
     glow:Hide()
   elseif event == "NAVIGATION_FRAME_CREATED" then
     navFrame = nil
-  elseif event == "USER_WAYPOINT_UPDATED" and mine then
+  elseif event == "USER_WAYPOINT_UPDATED" and mine and not placing then
     -- Someone else (you, or another addon) moved the map pin.
     local ok, still = pcall(IsStillMineWaypoint)
     if ok and not still then
@@ -302,7 +340,7 @@ watch:SetScript("OnUpdate", function(_, elapsed)
   end
   wait = 0.1
   local show = false
-  local nav = mine and NavFrame()
+  local nav = mine and inSparkleRange and (ns.db and ns.db.worldMark) and NavFrame()
   if nav then
     local ok, vis = pcall(CheckNavVisible)
     if ok then show = vis end
@@ -340,9 +378,11 @@ end
 function ns.WorldMarkChanged()
   if not ns.db.worldMark then
     auto = nil
-    ns.UnmarkInWorld()
-  elseif ns.RemarkTarget then
+  end
+  if ns.TargetName and ns.TargetName() and ns.RemarkTarget then
     ns.RemarkTarget()
+  elseif not ns.db.worldMark then
+    ns.UnmarkInWorld()
   end
 end
 

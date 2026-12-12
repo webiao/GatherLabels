@@ -9,13 +9,19 @@ local _, ns = ...
 --   Forever, a stop whose node is gone (no dot when you get close) is
 --   skipped.
 
-local ARRIVE = 10      -- yards: close enough to count as there
+local ARRIVE_SINGLE = 15 -- yards: close enough to clear a single clicked target
 local SKIP_SCANS = 2   -- Forever: scans in a row with no dot at a near stop before skipping it
 local TWO_OPT_PASSES = 20
+local PASS_AWAY_DELTA = 8     -- yards farther from current stop past closest approach
+local PASS_NEXT_PROGRESS = 15 -- yards closer to the next stop required for pass-by
 
 local wait = 0 -- seconds until the next arrow/route update
-local target -- { continent, x, y, name, cave } the arrow points at
-local route  -- { continent, stops = { { x, y, name } }, index, missing }
+local target -- { continent, x, y, name, cave, isRoute, mapID } the arrow points at
+local route  -- { continent, mapID, stops = { { x, y, name } }, index, missing, closestDist, closestNextDist }
+
+local function ArriveRadius()
+  return tonumber(ns.db and ns.db.routeArriveRadius) or 25
+end
 
 ---------------------------------------------------------------------------
 -- Arrow on screen
@@ -84,10 +90,22 @@ arrow:SetScript("OnEnter", function(self)
 end)
 arrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-function ns.SetTarget(x, y, name, cave)
+local function WantsRoutePin(t)
+  return t and t.isRoute and (not ns.db or ns.db.routeMapPin ~= false) and true or false
+end
+
+function ns.SetTarget(x, y, name, cave, isRoute, mapID)
   local continent = ns.PlayerWorldPos()
   if not continent or not x then return end
-  target = { continent = continent, x = x, y = y, name = name, cave = cave }
+  target = {
+    continent = continent,
+    x = x,
+    y = y,
+    name = name,
+    cave = cave,
+    isRoute = isRoute and true or false,
+    mapID = mapID,
+  }
   PlaceArrow()
   arrow.icon:SetTexture(ns.Icon(name))
   arrow.name:SetText(name)
@@ -95,7 +113,9 @@ function ns.SetTarget(x, y, name, cave)
   arrow.lastText = nil
   wait = 0
   arrow:Show()
-  if ns.MarkInWorld then ns.MarkInWorld(continent, x, y, true) end
+  if ns.MarkInWorld then
+    ns.MarkInWorld(continent, x, y, true, WantsRoutePin(target), target.mapID)
+  end
 end
 
 function ns.ClearTarget()
@@ -109,7 +129,9 @@ function ns.TargetName()
 end
 
 function ns.RemarkTarget()
-  if target and ns.MarkInWorld then ns.MarkInWorld(target.continent, target.x, target.y, true) end
+  if target and ns.MarkInWorld then
+    ns.MarkInWorld(target.continent, target.x, target.y, true, WantsRoutePin(target), target.mapID)
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -337,9 +359,16 @@ end
 ns.OrderStops = Order
 ns.RouteLength = RouteLength
 
+local function ResetStopTracking()
+  if not route then return end
+  route.missing = 0
+  route.closestDist = math.huge
+  route.closestNextDist = math.huge
+end
+
 local function PointArrowAtStop()
   local stop = route.stops[route.index]
-  ns.SetTarget(stop.x, stop.y, stop.name, stop.cave)
+  ns.SetTarget(stop.x, stop.y, stop.name, stop.cave, true, route.mapID)
 end
 
 local function NotifyRouteChanged()
@@ -390,7 +419,16 @@ function ns.StartRoute(recalcCount)
     return
   end
   stops = Order(stops, { x = px, y = py })
-  route = { continent = continent, mapID = mapID, stops = stops, index = 1, missing = 0, newSpots = 0 }
+  route = {
+    continent = continent,
+    mapID = mapID,
+    stops = stops,
+    index = 1,
+    missing = 0,
+    newSpots = 0,
+    closestDist = math.huge,
+    closestNextDist = math.huge,
+  }
   PointArrowAtStop()
   if recalcCount then
     ns.Print(string.format("Route recalculated (+%d new spots found, now %d stops, ~%d yd).",
@@ -409,12 +447,18 @@ function ns.StopRoute()
   NotifyRouteChanged()
 end
 
-local function NextStop()
-  route.index = route.index % #route.stops + 1
-  route.missing = 0
+local function SetRouteIndex(newIndex)
+  if not route or #route.stops < 2 then return end
+  local n = #route.stops
+  route.index = ((newIndex - 1) % n) + 1
+  ResetStopTracking()
   PointArrowAtStop()
   if ns.RefreshMap then ns.RefreshMap() end
   if ns.RefreshHud then ns.RefreshHud() end
+end
+
+local function NextStop()
+  SetRouteIndex(route.index + 1)
 end
 
 function ns.SkipRouteStop()
@@ -435,10 +479,40 @@ function ns.ReverseRoute()
   for i = 1, n do
     if stops[i] == cur then route.index = i; break end
   end
-  route.missing = 0
+  ResetStopTracking()
   PointArrowAtStop()
   ns.Print("Farming route reversed.")
   NotifyRouteChanged()
+end
+
+-- Core.lua: a node was just gathered; advance past the stop (or clear a single target).
+function ns.OnRouteGathered(continent, x, y)
+  if not continent or not x or not y then return end
+  local gatherRadius = math.max(ArriveRadius() + 15, 40)
+  local gatherSq = gatherRadius * gatherRadius
+  if route and route.continent == continent then
+    if ns.db and ns.db.routeAutoAdvance == false then return end
+    local n = #route.stops
+    if n < 2 then return end
+    local cur = route.stops[route.index]
+    if (cur.x - x) ^ 2 + (cur.y - y) ^ 2 <= gatherSq then
+      NextStop()
+      return
+    end
+    local lookahead = math.min(10, math.floor((n - 1) / 2))
+    for k = 1, lookahead do
+      local idx = ((route.index + k - 1) % n) + 1
+      local s = route.stops[idx]
+      if (s.x - x) ^ 2 + (s.y - y) ^ 2 <= gatherSq then
+        SetRouteIndex(idx + 1)
+        return
+      end
+    end
+    return
+  end
+  if target and target.continent == continent and (target.x - x) ^ 2 + (target.y - y) ^ 2 <= gatherSq then
+    ns.ClearTarget()
+  end
 end
 
 -- Core.lua: a brand-new spot was saved; optionally auto-recalculate active route.
@@ -460,14 +534,58 @@ end
 -- Forever: a near stop with no dot on the minimap has been picked already.
 local lastScans
 local function CheckSkip(stop, dist)
-  if not (ns.ScannerRunning and ns.ScannerRunning()) or ns.liveScans == lastScans then return end
-  lastScans = ns.liveScans
+  local sweeps = ns.liveSweepCount or ns.liveScans
+  if not (ns.ScannerRunning and ns.ScannerRunning()) or sweeps == lastScans then return end
+  lastScans = sweeps
   if dist > ns.MinimapRadius() * 0.7 then route.missing = 0 return end
   for _, dot in ipairs(ns.liveDots or {}) do
     if (dot.x - stop.x) ^ 2 + (dot.y - stop.y) ^ 2 < 225 then route.missing = 0 return end
   end
   route.missing = route.missing + 1
   if route.missing >= SKIP_SCANS then NextStop() end
+end
+
+-- Auto-advance past stops the player rode by or skipped ahead of (hands-free / Gamepad friendly).
+local function CheckAutoAdvance(px, py, dist)
+  if not route or #route.stops < 2 or (ns.db and ns.db.routeAutoAdvance == false) then return false end
+  local n = #route.stops
+  local arrive = ArriveRadius()
+  local passRadius = math.max(arrive * 2, 55)
+
+  -- 1. Pass-by: approached close enough to see the spot is empty, then kept moving toward the next stop.
+  local nextStop = route.stops[route.index % n + 1]
+  local distNext = math.sqrt((nextStop.x - px) ^ 2 + (nextStop.y - py) ^ 2)
+  if dist < (route.closestDist or math.huge) then
+    route.closestDist = dist
+    route.closestNextDist = distNext
+  elseif route.closestDist <= passRadius
+      and dist >= route.closestDist + PASS_AWAY_DELTA
+      and distNext <= (route.closestNextDist or math.huge) - PASS_NEXT_PROGRESS then
+    NextStop()
+    return true
+  end
+
+  -- 2. Smart catch-up: player bypassed current stop and reached (or is right next to) an upcoming stop.
+  local lookahead = math.min(10, math.floor((n - 1) / 2))
+  local farBypass = dist > math.max(passRadius * 2, 120)
+  local bestSyncIdx, bestSyncDist
+  for k = 1, lookahead do
+    local idx = ((route.index + k - 1) % n) + 1
+    local s = route.stops[idx]
+    local d = math.sqrt((s.x - px) ^ 2 + (s.y - py) ^ 2)
+    if d <= arrive and d < dist then
+      SetRouteIndex(idx + 1)
+      return true
+    end
+    if farBypass and d <= passRadius and d < dist * 0.4 and (not bestSyncDist or d < bestSyncDist) then
+      bestSyncIdx, bestSyncDist = idx, d
+    end
+  end
+  if bestSyncIdx then
+    SetRouteIndex(bestSyncIdx)
+    return true
+  end
+  return false
 end
 
 ---------------------------------------------------------------------------
@@ -602,7 +720,8 @@ driver:SetScript("OnUpdate", function(_, elapsed)
   end
   local north, west = target.x - px, target.y - py
   local dist = math.sqrt(north * north + west * west)
-  if dist <= ARRIVE then
+  local arriveDist = route and ArriveRadius() or ARRIVE_SINGLE
+  if dist <= arriveDist then
     if route then
       NextStop()
     else
@@ -610,7 +729,10 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     end
     return
   end
-  if route then CheckSkip(route.stops[route.index], dist) end
+  if route then
+    if CheckAutoAdvance(px, py, dist) then return end
+    CheckSkip(route.stops[route.index], dist)
+  end
   arrow.pointer:SetAlpha(1)
   -- Bearing like GetPlayerFacing: 0 is north, turning towards west.
   arrow.pointer:SetRotation(math.atan2(west, north) - facing)
