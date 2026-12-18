@@ -35,14 +35,14 @@ local function Started()
 end
 
 local function CurrentZoneName()
-  local mapID = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+  local mapID = ns.ZoneMap and ns.ZoneMap()
   if mapID and C_Map and C_Map.GetMapInfo then
     local info = C_Map.GetMapInfo(mapID)
-    if info and type(info.name) == "string" and info.name ~= "" then return info.name end
+    if info and ns.Readable(info.name) and info.name ~= "" then return info.name end
   end
   if GetRealZoneText then
     local z = GetRealZoneText()
-    if type(z) == "string" and z ~= "" then return z end
+    if ns.Readable(z) and z ~= "" then return z end
   end
   return "Unknown"
 end
@@ -62,62 +62,16 @@ local function Duration(seconds)
   return string.format("%d:%02d:%02d", math.floor(seconds / 3600), math.floor(seconds / 60) % 60, seconds % 60)
 end
 
--- Uses shared Core.lua helpers when present, with standalone fallback.
-local QUALITY_FALLBACK = { [0] = "9d9d9d", "ffffff", "1eff00", "0070dd", "a335ee", "ff8000" }
-local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:2:0|t"
-local SILVER_ICON = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:2:0|t"
-local COPPER_ICON = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:2:0|t"
-
-local function GoodPrice(p)
-  return type(p) == "number" and not (issecretvalue and issecretvalue(p)) and p > 0
-end
-
-local function ItemPrice(itemID)
-  if ns.ItemPrice then return ns.ItemPrice(itemID) end
-  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
-    local ok, p = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "Gather Labels", itemID)
-    if ok and GoodPrice(p) then return p, true end
-  end
-  if TSM_API and TSM_API.GetCustomPriceValue then
-    local ok, p = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. itemID)
-    if ok and GoodPrice(p) then return p, true end
-  end
-  local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  if getInfo then
-    local p = select(11, getInfo(itemID))
-    if GoodPrice(p) then return p, false end
-  end
-  return 0, false
-end
-
-local function FormatMoney(copper, compact)
-  if ns.Money then return ns.Money(copper, compact) end
-  copper = math.max(0, math.floor(copper or 0))
-  local g = math.floor(copper / 10000)
-  local s = math.floor(copper / 100) % 100
-  local c = copper % 100
-  if compact then
-    if g > 0 then
-      return s > 0 and string.format("|cffffffff%d|r%s |cffffffff%d|r%s", g, GOLD_ICON, s, SILVER_ICON)
-        or string.format("|cffffffff%d|r%s", g, GOLD_ICON)
-    elseif s > 0 then
-      return c > 0 and string.format("|cffffffff%d|r%s |cffffffff%d|r%s", s, SILVER_ICON, c, COPPER_ICON)
-        or string.format("|cffffffff%d|r%s", s, SILVER_ICON)
-    end
-    return string.format("|cffffffff%d|r%s", c, COPPER_ICON)
-  end
-  if g > 0 then
-    return string.format("|cffffffff%d|r%s |cffffffff%d|r%s |cffffffff%d|r%s", g, GOLD_ICON, s, SILVER_ICON, c, COPPER_ICON)
-  elseif s > 0 then
-    return string.format("|cffffffff%d|r%s |cffffffff%d|r%s", s, SILVER_ICON, c, COPPER_ICON)
-  end
-  return string.format("|cffffffff%d|r%s", c, COPPER_ICON)
-end
+-- Shared helpers from Core.lua (loaded before Tracker.lua in GatherLabels.toc).
+local ItemPrice = ns.ItemPrice
+local FormatMoney = ns.Money
+local QUALITY = ns.QUALITY_HEX
+local fishSpellName = "Fishing"
 
 local function IsPlayerAFK()
   if not UnitIsAFK then return false end
   local ok, afk = pcall(UnitIsAFK, "player")
-  if not ok or (issecretvalue and issecretvalue(afk)) then return false end
+  if not ok or ns.IsSecret(afk) then return false end
   return afk == true
 end
 
@@ -239,25 +193,32 @@ panel:SetScript("OnDragStop", function(self)
   ns.db.trackerPoint = { point, x, y }
 end)
 
+local zonesScratch = {}
+local function CompareZones(a, b)
+  if a.value ~= b.value then return a.value > b.value end
+  return (a.nodes + a.catches) > (b.nodes + b.catches)
+end
+
 panel:SetScript("OnEnter", function(self)
   if not GameTooltip or not session then return end
   GameTooltip:SetOwner(self, "ANCHOR_LEFT")
   GameTooltip:AddDoubleLine("Gathering Session", Duration(Elapsed()), 1, 0.82, 0, 1, 1, 1)
-  local zones = {}
+  local nz = 0
   for zname, z in pairs(session.zones or {}) do
     if (z.nodes or 0) > 0 or (z.catches or 0) > 0 then
-      zones[#zones + 1] = { name = zname, nodes = z.nodes or 0, catches = z.catches or 0, value = z.value or 0 }
+      nz = nz + 1
+      local entry = zonesScratch[nz]
+      if not entry then entry = {}; zonesScratch[nz] = entry end
+      entry.name, entry.nodes, entry.catches, entry.value = zname, z.nodes or 0, z.catches or 0, z.value or 0
     end
   end
-  if #zones > 0 then
-    table.sort(zones, function(a, b)
-      if a.value ~= b.value then return a.value > b.value end
-      return (a.nodes + a.catches) > (b.nodes + b.catches)
-    end)
+  for i = nz + 1, #zonesScratch do zonesScratch[i] = nil end
+  if nz > 0 then
+    if nz > 1 then table.sort(zonesScratch, CompareZones) end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("By zone:", 1, 0.82, 0)
-    for i = 1, math.min(#zones, 8) do
-      local z = zones[i]
+    for i = 1, math.min(nz, 8) do
+      local z = zonesScratch[i]
       local left = z.name
       local countPart = z.nodes > 0 and (z.nodes .. "n") or ""
       if z.catches > 0 then
@@ -291,17 +252,89 @@ local function RecalcValue()
   return valueTotal, valueAuction
 end
 
+function ns.InvalidateTrackerValue()
+  valueVersion = -1
+end
+
 local sizing = false
 
-local function Refresh()
+local function SetIfChanged(fs, key, text)
+  if fs[key] ~= text then
+    fs[key] = text
+    fs:SetText(text)
+  end
+end
+
+-- Lightweight 1Hz clock/rate update (never re-lays out loot rows or resizes panel).
+local function RefreshClock()
   if not panel:IsShown() or not session then return end
   local compact = ns.db and ns.db.trackerCompact and true or false
   local elapsed = Elapsed()
   local hours = elapsed / 3600
   local total, auction = RecalcValue()
 
-  panel.compactBtn:SetText(compact and "+" or "-")
-  panel.pauseBtn:SetText(paused and ">" or "||")
+  if compact then
+    local summary
+    if paused then
+      summary = "|cffffb020Paused|r  \194\183  " .. (session.nodes + session.catches) .. " total"
+    elseif elapsed >= 60 and Started() then
+      local rate = math.floor((session.nodes + session.catches) / hours + 0.5)
+      summary = string.format("|cffffffff%d/h|r", rate)
+      if total > 0 then
+        summary = summary .. "  \194\183  " .. FormatMoney(total / hours, true) .. "|cffaaaaaa/h|r"
+      end
+    elseif Started() then
+      summary = "|cffffffff" .. Duration(elapsed) .. "|r  \194\183  " .. (session.nodes + session.catches)
+    else
+      summary = "|cffaaaaaaGathering session|r"
+    end
+    SetIfChanged(panel.title, "_txt", ICON_TAG .. summary)
+    return
+  end
+
+  local statusSuffix = ""
+  if paused then
+    statusSuffix = autoPaused and "  |cffffb020(auto-paused)|r" or "  |cffffb020(paused)|r"
+  elseif not Started() then
+    statusSuffix = "  |cff888888(starts at your first node)|r"
+  end
+  SetIfChanged(panel.time, "_txt", "Time: |cffffffff" .. Duration(elapsed) .. "|r" .. statusSuffix)
+
+  local function FormatRate(count, hrs)
+    return string.format("  |cffaaaaaa(%d an hour)|r", math.floor(count / hrs + 0.5))
+  end
+
+  local nodes
+  if session.nodes == 0 and session.catches > 0 then
+    nodes = "Fish caught: |cffffffff" .. session.catches .. "|r"
+    if elapsed >= 60 then
+      nodes = nodes .. FormatRate(session.catches, hours)
+    end
+  else
+    nodes = "Nodes: |cffffffff" .. session.nodes .. "|r"
+    if elapsed >= 60 and session.nodes > 0 then
+      nodes = nodes .. FormatRate(session.nodes, hours)
+    end
+    if session.catches > 0 then
+      nodes = nodes .. "\nFish caught: |cffffffff" .. session.catches .. "|r"
+      if elapsed >= 60 then
+        nodes = nodes .. FormatRate(session.catches, hours)
+      end
+    end
+  end
+  SetIfChanged(panel.nodes, "_txt", nodes)
+
+  local value = "Value: " .. FormatMoney(total) .. (auction and " |cffaaaaaa(auction)|r" or " |cffaaaaaa(vendor)|r")
+  if elapsed >= 60 and total > 0 then value = value .. "\n" .. FormatMoney(total / hours) .. " |cffaaaaaaan hour|r" end
+  SetIfChanged(panel.value, "_txt", value)
+end
+
+local function Refresh()
+  if not panel:IsShown() or not session then return end
+  local compact = ns.db and ns.db.trackerCompact and true or false
+
+  SetIfChanged(panel.compactBtn, "_txt", compact and "+" or "-")
+  SetIfChanged(panel.pauseBtn, "_txt", paused and ">" or "||")
   panel.reset:SetShown(not compact)
   panel.resizeBtn:SetShown(not compact)
 
@@ -318,66 +351,23 @@ local function Refresh()
     panel.nodes:Hide()
     panel.value:Hide()
     panel.more:Hide()
-    for _, row in ipairs(panel.rows) do row:Hide() end
-    panel.title:SetWidth(curW - 74)
-    local summary
-    if paused then
-      summary = "|cffffb020Paused|r  \194\183  " .. (session.nodes + session.catches) .. " total"
-    elseif elapsed >= 60 and Started() then
-      local rate = math.floor((session.nodes + session.catches) / hours + 0.5)
-      summary = string.format("|cffffffff%d/h|r", rate)
-      if total > 0 then
-        summary = summary .. "  \194\183  " .. FormatMoney(total / hours, true) .. "|cffaaaaaa/h|r"
-      end
-    elseif Started() then
-      summary = "|cffffffff" .. Duration(elapsed) .. "|r  \194\183  " .. (session.nodes + session.catches)
-    else
-      summary = "|cffaaaaaaGathering session|r"
+    for _, row in ipairs(panel.rows) do
+      if row:IsShown() then row:Hide() end
     end
-    panel.title:SetText(ICON_TAG .. summary)
+    panel.title:SetWidth(curW - 74)
+    RefreshClock()
     panel:SetHeight(32)
     return
   end
 
   panel.title:SetWidth(math.max(96, curW - 122))
-  panel.title:SetText(ICON_TAG .. "Session")
+  SetIfChanged(panel.title, "_txt", ICON_TAG .. "Session")
   panel.rule:Show()
   panel.time:Show()
   panel.nodes:Show()
   panel.value:Show()
   panel.more:Show()
-
-  local statusSuffix = ""
-  if paused then
-    statusSuffix = autoPaused and "  |cffffb020(auto-paused)|r" or "  |cffffb020(paused)|r"
-  elseif not Started() then
-    statusSuffix = "  |cff888888(starts at your first node)|r"
-  end
-  panel.time:SetText("Time: |cffffffff" .. Duration(elapsed) .. "|r" .. statusSuffix)
-
-  local nodes
-  if session.nodes == 0 and session.catches > 0 then
-    nodes = "Fish caught: |cffffffff" .. session.catches .. "|r"
-    if elapsed >= 60 then
-      nodes = nodes .. string.format("  |cffaaaaaa(%d an hour)|r", session.catches / hours)
-    end
-  else
-    nodes = "Nodes: |cffffffff" .. session.nodes .. "|r"
-    if elapsed >= 60 and session.nodes > 0 then
-      nodes = nodes .. string.format("  |cffaaaaaa(%d an hour)|r", session.nodes / hours)
-    end
-    if session.catches > 0 then
-      nodes = nodes .. "\nFish caught: |cffffffff" .. session.catches .. "|r"
-      if elapsed >= 60 then
-        nodes = nodes .. string.format("  |cffaaaaaa(%d an hour)|r", session.catches / hours)
-      end
-    end
-  end
-  panel.nodes:SetText(nodes)
-
-  local value = "Value: " .. FormatMoney(total) .. (auction and " |cffaaaaaa(auction)|r" or " |cffaaaaaa(vendor)|r")
-  if elapsed >= 60 and total > 0 then value = value .. "\n" .. FormatMoney(total / hours) .. " |cffaaaaaaan hour|r" end
-  panel.value:SetText(value)
+  RefreshClock()
 
   if sortedVersion ~= lootVersion then
     wipe(sorted)
@@ -405,7 +395,6 @@ local function Refresh()
   local maxOffset = math.max(0, #items - maxVisible)
   scrollOffset = math.min(math.max(scrollOffset, 0), maxOffset)
 
-  local QUALITY = ns.QUALITY_HEX or QUALITY_FALLBACK
   local rowW = curW - 26
   local shown = math.min(#items - scrollOffset, maxVisible)
   if shown < 0 then shown = 0 end
@@ -413,28 +402,46 @@ local function Refresh()
   for i = 1, shown do
     local entry = items[scrollOffset + i]
     local row = GetLootRow(i)
-    row:SetWidth(rowW)
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", panel.value, "BOTTOMLEFT", 0, -6 - (i - 1) * ROW_HEIGHT)
-    row.icon:SetTexture(entry.item.icon)
-    row.text:SetText("|cff" .. (QUALITY[entry.item.quality or 1] or "ffffff") .. (entry.item.name or "?")
-      .. "|r x" .. entry.item.count)
-    row:Show()
+    if row._w ~= rowW then
+      row._w = rowW
+      row:SetWidth(rowW)
+    end
+    local yOff = -6 - (i - 1) * ROW_HEIGHT
+    if row._yOff ~= yOff then
+      row._yOff = yOff
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", panel.value, "BOTTOMLEFT", 0, yOff)
+    end
+    if row._icon ~= entry.item.icon then
+      row._icon = entry.item.icon
+      row.icon:SetTexture(entry.item.icon)
+    end
+    local text = "|cff" .. (QUALITY[entry.item.quality or 1] or "ffffff") .. (entry.item.name or "?")
+      .. "|r x" .. entry.item.count
+    SetIfChanged(row.text, "_txt", text)
+    if not row:IsShown() then row:Show() end
   end
   for i = shown + 1, #panel.rows do
-    panel.rows[i]:Hide()
+    local r = panel.rows[i]
+    if r:IsShown() then r:Hide() end
   end
 
-  panel.more:ClearAllPoints()
-  panel.more:SetPoint("TOPLEFT", panel.value, "BOTTOMLEFT", 0, -6 - shown * ROW_HEIGHT)
-  if #items > maxVisible then
-    panel.more:SetText(string.format("%d-%d of %d (scroll)", scrollOffset + 1, scrollOffset + shown, #items))
-  else
-    panel.more:SetText("")
+  local moreY = -6 - shown * ROW_HEIGHT
+  if panel.more._yOff ~= moreY then
+    panel.more._yOff = moreY
+    panel.more:ClearAllPoints()
+    panel.more:SetPoint("TOPLEFT", panel.value, "BOTTOMLEFT", 0, moreY)
   end
+  local moreText = (#items > maxVisible)
+    and string.format("%d-%d of %d (scroll)", scrollOffset + 1, scrollOffset + shown, #items)
+    or ""
+  SetIfChanged(panel.more, "_txt", moreText)
 
   if not sizing and not customSize then
-    panel:SetHeight(headerH + shown * ROW_HEIGHT + (#items > maxVisible and 14 or 0))
+    local wantH = headerH + shown * ROW_HEIGHT + (#items > maxVisible and 14 or 0)
+    if math.abs((panel:GetHeight() or 0) - wantH) > 0.5 then
+      panel:SetHeight(wantH)
+    end
   end
 end
 
@@ -563,12 +570,7 @@ end
 
 local function PrintChatLootSummary(parts, nodeTotal)
   if not (ns.db and ns.db.chatLootValue and ns.Print) or not parts or #parts == 0 then return end
-  local sessionVal = 0
-  if session and session.loot then
-    for id, item in pairs(session.loot) do
-      sessionVal = sessionVal + (ItemPrice(id) or 0) * (item.count or 0)
-    end
-  end
+  local sessionVal = RecalcValue() or 0
   if sessionVal < nodeTotal then sessionVal = nodeTotal end
   local itemsText = table.concat(parts, ", ")
   if nodeTotal > 0 then
@@ -590,8 +592,7 @@ local function CountLootInner()
   local chatParts = (ns.db and ns.db.chatLootValue) and {} or nil
   for slot = 1, count do
     local link = GetLootSlotLink(slot)
-    local readableLink = type(link) == "string" and not (issecretvalue and issecretvalue(link))
-    local id = readableLink and tonumber(link:match("item:(%d+)"))
+    local id = ns.ItemIDFromLink(link)
     if id then
       foundAny = true
       local icon, name, quantity, _, quality = GetLootSlotInfo(slot)
@@ -639,13 +640,8 @@ local function BuildSelfLootPatterns()
     "LOOT_ITEM_PUSHED_SELF",
   }
   for i = 1, #globals do
-    local fmt = _G[globals[i]]
-    if type(fmt) == "string" and fmt ~= "" then
-      local pat = fmt:gsub("%%%d*%$?s", "\1S\1"):gsub("%%%d*%$?d", "\1D\1")
-      pat = pat:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-      pat = pat:gsub("\1S\1", "(.+)"):gsub("\1D\1", "(%%d+)")
-      SELF_LOOT_PATTERNS[#SELF_LOOT_PATTERNS + 1] = "^" .. pat .. "$"
-    end
+    local pat = ns.FormatToPattern(_G[globals[i]], true)
+    if pat then SELF_LOOT_PATTERNS[#SELF_LOOT_PATTERNS + 1] = pat end
   end
   if #SELF_LOOT_PATTERNS == 0 then
     SELF_LOOT_PATTERNS[1] = "^You receive loot: (.+)%.?$"
@@ -653,8 +649,7 @@ local function BuildSelfLootPatterns()
 end
 
 local function IsSelfLootMessage(msg)
-  if type(msg) ~= "string" then return false end
-  if issecretvalue and issecretvalue(msg) then return false end
+  if not ns.Readable(msg) then return false end
   if #SELF_LOOT_PATTERNS == 0 then BuildSelfLootPatterns() end
   for i = 1, #SELF_LOOT_PATTERNS do
     if msg:find(SELF_LOOT_PATTERNS[i]) then return true end
@@ -683,7 +678,7 @@ local function FlushChatLoot()
       end
       item.count = item.count + e.qty
       if not item.name then
-        local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+        local getInfo = ns.GetItemInfo
         if getInfo then
           local ok, n, _, q, _, _, _, _, _, _, ic = pcall(getInfo, e.id)
           if ok and n then
@@ -722,7 +717,7 @@ local function OnChatLoot(msg)
   if not IsSelfLootMessage(msg) then return end
   local link = msg:match("(|c%x+|Hitem:%d+:.-|h%[.-%]|h|r)") or msg:match("(|Hitem:%d+:.-|h%[.-%]|h)")
   if not link then return end
-  local id = tonumber(link:match("item:(%d+)"))
+  local id = ns.ItemIDFromLink(link)
   if not id then return end
   local qty = tonumber(msg:match("|h|r%s*[xX\195\151](%d+)") or msg:match("|h%s*[xX\195\151](%d+)")) or 1
   local unitPrice = ItemPrice(id) or 0
@@ -783,6 +778,7 @@ end
 events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   if event == "PLAYER_LOGIN" then
     BuildSelfLootPatterns()
+    fishSpellName = (ns.GetSpellName and ns.GetSpellName(7620)) or "Fishing"
     ns.db.session = ns.db.session or NewSession()
     session = ns.db.session
     session.elapsed = session.elapsed or 0
@@ -817,11 +813,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
     if arg1 == "player" then
       fishingLootDone = false
-      local fishName = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(7620))
-        or (GetSpellInfo and GetSpellInfo(7620)) or "Fishing"
-      local castName = arg3 and ((C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(arg3))
-        or (GetSpellInfo and GetSpellInfo(arg3)))
-      if not arg3 or castName == fishName then
+      local castName = arg3 and ns.GetSpellName and ns.GetSpellName(arg3)
+      if not arg3 or castName == fishSpellName then
         ns.OnGatherStarted("fish")
       end
     end
@@ -850,7 +843,7 @@ end)
 
 -- Only while the panel shows: update the time once a second & check AFK auto-pause.
 local tick = 0
-panel:SetScript("OnUpdate", function(_, elapsed)
+local function TrackerOnUpdate(_, elapsed)
   tick = tick + elapsed
   if tick < 1 then return end
   tick = 0
@@ -859,8 +852,15 @@ panel:SetScript("OnUpdate", function(_, elapsed)
       PauseClock(true)
       return
     end
-    Refresh()
+    RefreshClock()
   end
+end
+panel:HookScript("OnShow", function(self)
+  tick = 0
+  self:SetScript("OnUpdate", TrackerOnUpdate)
+end)
+panel:HookScript("OnHide", function(self)
+  self:SetScript("OnUpdate", nil)
 end)
 
 ns.TrackerSettingsChanged = UpdateShown

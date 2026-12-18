@@ -11,12 +11,15 @@ local _, ns = ...
 -- sparkle on it.
 
 local mine -- { mapID, x, y } of the waypoint Gather Labels placed
-local auto -- { continent, x, y, name } of the nearest node, sparkled by itself (below)
-local want -- { continent, x, y, user, alwaysPin, mapID } the spot to mark/sparkle
+local autoBuf = { continent = nil, x = nil, y = nil, name = nil }
+local auto = nil -- points to autoBuf when active
+local wantBuf = { continent = nil, x = nil, y = nil, user = false, alwaysPin = false, mapID = nil }
+local want = nil -- points to wantBuf when active
 local poke = false -- a new marker: check the sparkle on the next frame
 local placing = false -- true while we are updating/clearing the waypoint ourselves
 local inSparkleRange = false -- true while player is within shineRange of `want`
 local dismissed -- 1.15.2: { continent, x, y } of a node whose pin you took down yourself
+local SyncWatchDriver, SyncAutoDriver
 
 -- 1.8.0: like Quest Glint, the sparkle (and the game's marker under it) only
 -- shows when you are near the node, so it isn't in your face from across
@@ -51,41 +54,43 @@ local function Clear()
   if ns.db then ns.db.ourPin = nil end
 end
 
--- Put the game's marker on the wanted spot.
+-- Put the game's marker on the wanted spot (hoisted to avoid per-call closure & Vector2D GC).
+local function PlaceInner()
+  if not want then return end
+  -- The sparkle on the nearest node never takes over a pin someone else
+  -- placed (you, or Quest Glint). A node you clicked or a farming route does.
+  if not want.user and C_Map.HasUserWaypoint() then return end
+  local mapID = want.mapID or (ns.ZoneMap and ns.ZoneMap())
+  if not mapID then return end
+  if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(mapID) then
+    local fallback = ns.ZoneMap and ns.ZoneMap()
+    if not fallback or fallback == mapID or not C_Map.CanSetUserWaypointOnMap(fallback) then return end
+    mapID = fallback
+  end
+  local mx, my = ns.WorldToMap(want.continent, want.x, want.y, mapID)
+  if not mx then return end
+  C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, mx, my))
+  C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+  local actual = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
+  if actual and actual.uiMapID and actual.position and actual.position.GetXY then
+    local ax, ay = actual.position:GetXY()
+    mine = { mapID = actual.uiMapID, x = ax, y = ay }
+  else
+    mine = { mapID = mapID, x = mx, y = my }
+  end
+  -- 1.15.1: remembered across /reload and logout, so a pin we left
+  -- behind can be taken down next time (the game keeps map pins).
+  ns.db.ourPin = { mapID = mine.mapID, x = mine.x, y = mine.y }
+  poke = true -- show it straight away
+end
+
 local function Place()
   if not want or not (ns.db.worldMark or want.alwaysPin)
       or not (C_Map.SetUserWaypoint and C_SuperTrack and UiMapPoint and CreateVector2D) then return end
-  local mapID = want.mapID or (ns.ZoneMap and ns.ZoneMap()) or C_Map.GetBestMapForUnit("player")
-  if not mapID then return end
   placing = true
-  pcall(function()
-    -- The sparkle on the nearest node never takes over a pin someone else
-    -- placed (you, or Quest Glint). A node you clicked or a farming route does.
-    if not want.user and C_Map.HasUserWaypoint() then return end
-    if C_Map.CanSetUserWaypointOnMap and not C_Map.CanSetUserWaypointOnMap(mapID) then
-      local fallback = (ns.ZoneMap and ns.ZoneMap()) or C_Map.GetBestMapForUnit("player")
-      if not fallback or fallback == mapID or not C_Map.CanSetUserWaypointOnMap(fallback) then return end
-      mapID = fallback
-    end
-    local _, pos = C_Map.GetMapPosFromWorldPos(want.continent, CreateVector2D(want.x, want.y), mapID)
-    if not pos then return end
-    local mx, my = pos:GetXY()
-    if mx < 0 or mx > 1 or my < 0 or my > 1 then return end
-    C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(mapID, mx, my))
-    C_SuperTrack.SetSuperTrackedUserWaypoint(true)
-    local actual = C_Map.GetUserWaypoint and C_Map.GetUserWaypoint()
-    if actual and actual.uiMapID and actual.position and actual.position.GetXY then
-      local ax, ay = actual.position:GetXY()
-      mine = { mapID = actual.uiMapID, x = ax, y = ay }
-    else
-      mine = { mapID = mapID, x = mx, y = my }
-    end
-    -- 1.15.1: remembered across /reload and logout, so a pin we left
-    -- behind can be taken down next time (the game keeps map pins).
-    ns.db.ourPin = { mapID = mine.mapID, x = mine.x, y = mine.y }
-    poke = true -- show it straight away
-  end)
+  pcall(PlaceInner)
   placing = false
+  if SyncWatchDriver then SyncWatchDriver() end
 end
 
 -- Show the marker once you're within range (or anywhere in the zone for an
@@ -111,6 +116,7 @@ function ns.UnmarkInWorld()
   want = nil
   inSparkleRange = false
   Clear()
+  if SyncWatchDriver then SyncWatchDriver() end
 end
 
 -- user: you asked for this node (clicked it, or the farming route).
@@ -119,16 +125,16 @@ function ns.MarkInWorld(continent, x, y, user, alwaysPin, mapID)
   Clear()
   inSparkleRange = false
   local keepPin = alwaysPin and true or false
-  if not (ns.db.worldMark or keepPin) then want = nil return end
-  want = {
-    continent = continent,
-    x = x,
-    y = y,
-    user = user and true or false,
-    alwaysPin = keepPin,
-    mapID = mapID,
-  }
+  if not (ns.db.worldMark or keepPin) then
+    want = nil
+    if SyncWatchDriver then SyncWatchDriver() end
+    return
+  end
+  wantBuf.continent, wantBuf.x, wantBuf.y = continent, x, y
+  wantBuf.user, wantBuf.alwaysPin, wantBuf.mapID = user and true or false, keepPin, mapID
+  want = wantBuf
   CheckRange()
+  if SyncWatchDriver then SyncWatchDriver() end
 end
 
 ---------------------------------------------------------------------------
@@ -332,6 +338,9 @@ watch:SetScript("OnEvent", function(_, event)
     navFrame = nil
     glow:ClearAllPoints()
     glow:Hide()
+    glow._shown = false
+    glow._nav = nil
+    glow._occluded = nil
   elseif event == "NAVIGATION_FRAME_CREATED" then
     navFrame = nil
   elseif event == "USER_WAYPOINT_UPDATED" and mine and not placing then
@@ -366,8 +375,8 @@ local function Unpool()
   pooled = false
 end
 
-local wait, rangeWait = 0, 0
-watch:SetScript("OnUpdate", function(_, elapsed)
+local wait, rangeWait, watchRunning = 0, 0, false
+local function WatchOnUpdate(_, elapsed)
   wait = wait - elapsed
   rangeWait = rangeWait - elapsed
   if rangeWait <= 0 then
@@ -380,6 +389,10 @@ watch:SetScript("OnUpdate", function(_, elapsed)
   -- itself; this only checks now and then whether it should show.
   if not mine and not glow:IsShown() then
     Unpool()
+    if not want then
+      SyncWatchDriver()
+      return
+    end
     wait = 0.5
     return
   end
@@ -392,26 +405,50 @@ watch:SetScript("OnUpdate", function(_, elapsed)
   end
   local onPool = false
   if show then
-    if select(2, glow:GetPoint(1)) ~= nav then
+    if glow._nav ~= nav then
+      glow._nav = nav
       glow:ClearAllPoints()
       glow:SetPoint("CENTER", nav, "CENTER")
     end
     -- Dimmer when something is in the way.
     local ok, state = pcall(C_Navigation.GetTargetState)
-    local occluded = ok and Enum and Enum.NavigationState and state == Enum.NavigationState.Occluded
-    glow:SetAlpha(occluded and 0.3 or 0.5)
+    local occluded = ok and Enum and Enum.NavigationState and state == Enum.NavigationState.Occluded or false
+    if glow._occluded ~= occluded then
+      glow._occluded = occluded
+      glow:SetAlpha(occluded and 0.3 or 0.5)
+    end
     local name = ns.MarkedName()
     if name ~= glow.name then
       glow.name = name
       SetTint(name)
     end
     if name and ns.Category(name) == "fish" and ns.GlowOnPool then
-      onPool = ns.GlowOnPool(nav, name, occluded and true or false) == true
+      onPool = ns.GlowOnPool(nav, name, occluded) == true
     end
   end
   if onPool then pooled = true else Unpool() end
-  glow:SetShown(show and not onPool)
-end)
+  local wantShown = show and not onPool
+  if glow._shown ~= wantShown then
+    glow._shown = wantShown
+    glow:SetShown(wantShown)
+  end
+end
+
+SyncWatchDriver = function()
+  local active = (want ~= nil) or (mine ~= nil) or glow:IsShown()
+  if active then
+    if not watchRunning then
+      watchRunning = true
+      wait, rangeWait = 0, 0
+      watch:SetScript("OnUpdate", WatchOnUpdate)
+    end
+  elseif watchRunning then
+    watchRunning = false
+    watch:SetScript("OnUpdate", nil)
+    glow._nav = nil
+    Unpool()
+  end
+end
 
 -- Setting turned off or on while the arrow is showing.
 -- Range slider or "Sparkle moves" changed.
@@ -429,6 +466,7 @@ function ns.WorldMarkChanged()
   elseif not ns.db.worldMark then
     ns.UnmarkInWorld()
   end
+  if SyncAutoDriver then SyncAutoDriver() end
 end
 
 ---------------------------------------------------------------------------
@@ -489,14 +527,18 @@ local function Nearby(continent, px, py)
     local r2 = radius * radius
     local cells = ns.db.spots[continent]
     if cells then
+      local fishOnly = (not ns.db.autoShine) and PoolGlow()
       for i = math.floor((px - radius) / cell), math.floor((px + radius) / cell) do
         for j = math.floor((py - radius) / cell), math.floor((py + radius) / cell) do
-          local spots = cells[i .. ":" .. j]
+          local spots = cells[ns.CellKeyXY(i, j)]
           if spots then
-            for _, spot in ipairs(spots) do
-              local name = ns.ShownName(spot)
-              if name and Wanted(name) and (spot.x - px) ^ 2 + (spot.y - py) ^ 2 <= r2 then
-                n = Add(n + 1, spot.x, spot.y, name)
+            for k = 1, #spots do
+              local spot = spots[k]
+              if (not fishOnly or spot.c == "fish") and (spot.x - px) ^ 2 + (spot.y - py) ^ 2 <= r2 then
+                local name = ns.ShownName(spot)
+                if name and Wanted(name) then
+                  n = Add(n + 1, spot.x, spot.y, name)
+                end
               end
             end
           end
@@ -563,28 +605,54 @@ local function UpdateAuto()
     if not want then ns.MarkInWorld(continent, auto.x, auto.y) end
     return
   end
-  auto = { continent = continent, x = best.x, y = best.y, name = best.name }
+  autoBuf.continent, autoBuf.x, autoBuf.y, autoBuf.name = continent, best.x, best.y, best.name
+  auto = autoBuf
   ns.MarkInWorld(continent, best.x, best.y)
 end
 
-local autoWait = 0
+local autoWait, autoRunning = 0, false
 local autoFrame = CreateFrame("Frame")
-autoFrame:SetScript("OnUpdate", function(_, elapsed)
+local function AutoOnUpdate(_, elapsed)
   autoWait = autoWait - elapsed
   if autoWait > 0 then return end
-  if not ns.db or not (ns.db.autoShine or PoolGlow()) then
-    autoWait = 1
+  if not ns.db or not ns.db.worldMark or not (ns.db.autoShine or PoolGlow())
+      or (ns.TargetName and ns.TargetName()) then
     if auto then UpdateAuto() end
+    SyncAutoDriver()
     return
   end
   autoWait = 0.25
   UpdateAuto()
+end
+
+SyncAutoDriver = function()
+  local db = ns.db
+  local shouldRun = db ~= nil and db.worldMark and (db.autoShine or PoolGlow())
+    and not (ns.TargetName and ns.TargetName())
+  if shouldRun then
+    if not autoRunning then
+      autoRunning = true
+      autoWait = 0
+      autoFrame:SetScript("OnUpdate", AutoOnUpdate)
+    end
+  elseif autoRunning then
+    autoRunning = false
+    autoFrame:SetScript("OnUpdate", nil)
+  end
+end
+
+local autoInit = CreateFrame("Frame")
+autoInit:RegisterEvent("PLAYER_LOGIN")
+autoInit:SetScript("OnEvent", function(self)
+  self:UnregisterEvent("PLAYER_LOGIN")
+  SyncAutoDriver()
 end)
 
 function ns.ShineChanged()
   autoWait = 0
   autoDirty = true
-  if not ns.db.autoShine and not PoolGlow() then StopAuto() end
+  if ns.db and not ns.db.autoShine and not PoolGlow() then StopAuto() end
+  SyncAutoDriver()
 end
 
 -- Key Bindings > AddOns > Gather Labels.

@@ -3,60 +3,35 @@ local _, ns = ...
 -- Draws an icon (or hollow ring for saved spots) and label on the minimap for
 -- every live dot or saved spot in range, clustering overlapping spots.
 
-local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
-local COVER_DIST_SQ = 225 -- 15 yards
+local RING_TEX = ns.RING_TEX
+local COVER_DIST_SQ = ns.COVER_DIST_SQ
 local RING_COLORS = ns.RING_COLORS
 
 local pins, used = {}, 0
 
--- Module-level scratch tables for tooltip and label collection (zero per-frame GC).
-local tooltipNames, tooltipSeen = {}, {}
+-- Module-level scratch tables for label collection (zero per-frame GC).
 local labelNames, labelSeen = {}, {}
-local activeSeen
-
-local function CompareCollectedNames(a, b)
-  local ta, tb = activeSeen[a] or 0, activeSeen[b] or 0
-  if ta ~= tb then return ta > tb end
-  return a < b
-end
-
-local function CollectSpotNames(spot, extraNames, out, seen)
-  wipe(out)
-  wipe(seen)
-  if spot and spot.n then
-    for name, t in pairs(spot.n) do
-      if ns.IsDrawn(name) then
-        out[#out + 1] = name
-        seen[name] = t or 1
-      end
-    end
-  end
-  if extraNames then
-    for name, t in pairs(extraNames) do
-      if ns.IsDrawn(name) then
-        local prev = seen[name]
-        if not prev then
-          out[#out + 1] = name
-          seen[name] = t or 1
-        elseif (t or 1) > prev then
-          seen[name] = t or 1
-        end
-      end
-    end
-  end
-  activeSeen = seen
-  table.sort(out, CompareCollectedNames)
-  return out
-end
-
-local function ColorName(name)
-  local _, have, color = ns.SkillInfo(name)
-  local shown = ns.LabelName(name)
-  return have and ("|cff" .. color .. shown .. "|r") or shown
-end
+local ColorName = ns.ColorName
 
 local function FormatLabel(primaryName, spot, extraNames)
-  local names = CollectSpotNames(spot, extraNames, labelNames, labelSeen)
+  -- Fast-path: single-node spot with no clustered extras (no wipe, sort, or concat).
+  if not extraNames or next(extraNames) == nil then
+    if spot and spot.n then
+      local onlyName = next(spot.n)
+      if onlyName and next(spot.n, onlyName) == nil then
+        local first = ns.IsDrawn(onlyName) and onlyName or primaryName
+        if not first then return "" end
+        local lbl = ColorName(first)
+        if spot.cave then return lbl .. " |cffc8a070(cave)|r" end
+        return lbl
+      end
+    elseif primaryName then
+      local lbl = ColorName(primaryName)
+      if spot and spot.cave then return lbl .. " |cffc8a070(cave)|r" end
+      return lbl
+    end
+  end
+  local names = ns.CollectSpotNames(spot, extraNames, labelNames, labelSeen)
   local count = #names
   local first = primaryName
   if count >= 1 then
@@ -88,31 +63,10 @@ end
 
 local function PinOnEnter(self)
   GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
-  local names = CollectSpotNames(self.spot, self.extraNames, tooltipNames, tooltipSeen)
-  if #names == 0 and self.name then
-    names[1] = self.name
-  end
-  for i, name in ipairs(names) do
-    local icon = ns.Icon(name)
-    local text = icon and ("|T" .. icon .. ":0|t " .. name) or name
-    if i == 1 then GameTooltip:SetText(text) else GameTooltip:AddLine(text, 1, 1, 1) end
-    local skill = ns.SkillText(name)
-    if skill then GameTooltip:AddLine("   " .. skill) end
-    if ns.db and ns.db.showValue and ns.NodePrice then
-      local price, isAH = ns.NodePrice(name)
-      if isAH and price and price > 0 then
-        GameTooltip:AddLine("   AH: " .. ns.Money(price, true), 0.72, 0.67, 0.56)
-      end
-    end
-  end
-  if self.level then GameTooltip:AddLine(self.level == "above" and "Above you" or "Below you", 1, 0.82, 0) end
-  if self.spot and self.spot.cave then GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4) end
-  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
-  GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)
-  if #names > 1 then
-    GameTooltip:AddLine("Different nodes can spawn here.", 0.6, 0.6, 0.6, true)
-  end
-  GameTooltip:Show()
+  ns.PopulateSpotTooltip(GameTooltip, self.spot, self.extraNames, self.name, {
+    level = self.level,
+    showClickHint = true,
+  })
 end
 
 local function PinOnMouseUp(self, button)
@@ -188,11 +142,10 @@ local cur = {}
 local candidates, candidatePool, numCandidates = {}, {}, 0
 local clusterCells, clusterKeys, clusterKeyCount = {}, {}, 0
 
+local ProjectDeltaCS = ns.ProjectWorldDeltaCS
 local function ToScreenInBounds(x, y)
   local c = cur
-  local north, east = x - c.px, c.py - y
-  local sx = (east * c.cos + north * c.sin) * c.pixelsPerYard
-  local sy = (north * c.cos - east * c.sin) * c.pixelsPerYard
+  local sx, sy = ProjectDeltaCS(x - c.px, c.py - y, c.cos, c.sin, c.pixelsPerYard)
   local edge = c.edge
   if c.square then
     if math.abs(sx) <= edge and math.abs(sy) <= edge then return sx, sy end
@@ -271,20 +224,24 @@ local function Update(continent, px, py, facing, radius)
     local trust = ns.ScanTrust and ns.ScanTrust(continent)
     if cells and (trust or not hasLive or db.showSaved) then
       local cell = ns.CELL
+      local maxR2 = cur.square and (radius * radius * 2) or (radius * radius)
       local minCX, maxCX = math.floor((px - radius) / cell), math.floor((px + radius) / cell)
       local minCY, maxCY = math.floor((py - radius) / cell), math.floor((py + radius) / cell)
       for i = minCX, maxCX do
         for j = minCY, maxCY do
-          local list = cells[i .. ":" .. j]
+          local list = cells[ns.CellKeyXY(i, j)]
           if list then
             for k = 1, #list do
               local spot = list[k]
-              local name = ShownName(spot)
-              -- Checked = the minimap shows this kind and had no dot here.
-              local checked
-              if trust then checked = trust[spot.c] or false else checked = hasLive end
-              if name and (db.showSaved or not checked) and not IsCoveredBy(spot.x, spot.y, liveEnd) then
-                AddCandidate(spot.x, spot.y, name, spot, checked and 0.5 or 1, nil, false)
+              local dx, dy = spot.x - px, spot.y - py
+              if dx * dx + dy * dy <= maxR2 then
+                local name = ShownName(spot)
+                -- Checked = the minimap shows this kind and had no dot here.
+                local checked
+                if trust then checked = trust[spot.c] or false else checked = hasLive end
+                if name and (db.showSaved or not checked) and not IsCoveredBy(spot.x, spot.y, liveEnd) then
+                  AddCandidate(spot.x, spot.y, name, spot, checked and 0.5 or 1, nil, false)
+                end
               end
             end
           end
@@ -406,14 +363,16 @@ local function Update(continent, px, py, facing, radius)
       end
     end
 
-    for i = 1, used do
-      local pin = pins[i]
-      if pin._labelDirty then
-        pin._labelDirty = false
-        local text = FormatLabel(pin.name, pin.spot, pin.extraNames)
-        if pin._text ~= text then
-          pin._text = text
-          pin.label:SetText(text)
+    if labelShown then
+      for i = 1, used do
+        local pin = pins[i]
+        if pin._labelDirty then
+          pin._labelDirty = false
+          local text = FormatLabel(pin.name, pin.spot, pin.extraNames)
+          if pin._text ~= text then
+            pin._text = text
+            pin.label:SetText(text)
+          end
         end
       end
     end
@@ -427,9 +386,10 @@ end
 -- Redraw only when something changed: you moved or turned, the minimap
 -- zoomed, a scan finished, or a setting or saved spot changed.
 local driver = CreateFrame("Frame")
-local wait, dirty = 0, true
+local wait, dirty, driverRunning = 0, true, false
 local lastContinent, lastX, lastY, lastFacing, lastRadius
-driver:SetScript("OnUpdate", function(_, elapsed)
+
+local function DriverOnUpdate(_, elapsed)
   wait = wait - elapsed
   if wait > 0 then return end
   wait = 0.1
@@ -438,22 +398,35 @@ driver:SetScript("OnUpdate", function(_, elapsed)
   local continent, x, y = ns.PlayerWorldPos()
   local facing, radius = ns.MinimapFacing(), ns.MinimapRadius()
   if not dirty and continent == lastContinent and facing == lastFacing and radius == lastRadius
-      and (not x or ((x - lastX) ^ 2 + (y - lastY) ^ 2 < 0.25)) then
+      and (not x or (lastX and (x - lastX) ^ 2 + (y - lastY) ^ 2 < 0.25)) then
     return
   end
   dirty = false
   lastContinent, lastX, lastY, lastFacing, lastRadius = continent, x, y, facing, radius
   Update(continent, x, y, facing, radius)
-end)
+end
+
+local function SyncDriver()
+  if not ns.db or ns.db.enabled then
+    if not driverRunning then
+      driverRunning = true
+      driver:SetScript("OnUpdate", DriverOnUpdate)
+    end
+  else
+    if driverRunning then
+      driverRunning = false
+      driver:SetScript("OnUpdate", nil)
+    end
+    for i = 1, #pins do
+      local p = pins[i]
+      if p:IsShown() then p:Hide() end
+    end
+    used = 0
+  end
+end
+SyncDriver()
 
 function ns.RefreshPins()
   wait, dirty = 0, true
-  if ns.RefreshHud then ns.RefreshHud() end
-end
-ns.OnSpotsChanged = function()
-  ns.RefreshPins()
-  if ns.RefreshMap then ns.RefreshMap() end
-  if ns.RefreshHud then ns.RefreshHud() end
-  if ns.ShineChanged then ns.ShineChanged() end
-  if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+  SyncDriver()
 end

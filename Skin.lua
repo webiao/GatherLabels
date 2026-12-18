@@ -20,9 +20,13 @@ S.EDGE = { 0.62, 0.5, 0.28 }    -- old brass, for plates and boxes
 
 local GetMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 
+local cachedVersion
 function S.Version()
-  local ok, v = pcall(GetMeta, ADDON, "Version")
-  return ok and v or ""
+  if cachedVersion == nil then
+    local ok, v = pcall(GetMeta, ADDON, "Version")
+    cachedVersion = (ok and v) or ""
+  end
+  return cachedVersion
 end
 
 -- "[icon] Addon Name:" at the start of chat lines, the same for every addon.
@@ -127,9 +131,10 @@ end
 
 -- A one-pixel gold-brown line round a frame (or round region, a texture on
 -- that frame), for panes inside a window.
-local function Trim(f, alpha, layer, region)
+local function Trim(f, alpha, layer, region, color)
   region = region or f
-  local r, g, b = S.TRIM[1], S.TRIM[2], S.TRIM[3]
+  local c = color or S.TRIM
+  local r, g, b = c[1], c[2], c[3]
   local lines = {}
   for i = 1, 4 do
     local l = f:CreateTexture(nil, layer or "BORDER", nil, 1)
@@ -143,8 +148,8 @@ local function Trim(f, alpha, layer, region)
   return lines
 end
 
-function S.Trim(f, alpha, layer)
-  if not f.trim then f.trim = Trim(f, alpha, layer) end
+function S.Trim(f, alpha, layer, color)
+  if not f.trim then f.trim = Trim(f, alpha, layer, nil, color) end
   return f.trim
 end
 
@@ -659,6 +664,46 @@ function S.Plate(f)
     S.PaintWood(t, "pane")
     f.wood = t
   end
+end
+
+-- Taint-safe wooden dialog (BackdropTemplate fallback, FULLSCREEN_DIALOG, no UISpecialFrames).
+-- opts: { offsetY, movable, closeButton }
+function S.Dialog(name, width, height, title, opts)
+  opts = opts or {}
+  local ok, f = pcall(CreateFrame, "Frame", name, UIParent, "BackdropTemplate")
+  if not ok or not f then f = CreateFrame("Frame", name, UIParent) end
+  f:SetSize(width, height)
+  f:SetPoint("CENTER", UIParent, "CENTER", 0, opts.offsetY or 20)
+  f:SetFrameStrata("FULLSCREEN_DIALOG")
+  f:SetToplevel(true)
+  f:SetClampedToScreen(true)
+  f:EnableMouse(true)
+  if opts.movable then
+    f:SetMovable(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+  end
+  S.Plate(f)
+  if not f.SetBackdrop then
+    local bg = f:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.06, 0.045, 0.03, 0.95)
+  end
+  if title then
+    f.title = S.Label(f, title, "GameFontNormalLarge")
+    f.title:SetPoint("TOPLEFT", 16, -14)
+  end
+  if opts.closeButton then
+    local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+    close:SetSize(24, 24)
+    close:SetPoint("TOPRIGHT", -4, -4)
+    close:SetScript("OnClick", function() f:Hide() end)
+    f.closeButton = close
+  end
+  if S.CloseOnEscape then S.CloseOnEscape(f) end
+  f:Hide()
+  return f
 end
 
 ------------------------------------------------------------------------

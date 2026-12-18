@@ -5,7 +5,7 @@ local _, ns = ...
 -- Nodes shown on the World Map follow the checkboxes in Herbs & Ore and
 -- Fishing & Treasure, plus the red/grey skill filters in Settings (ns.IsDrawn).
 
-local RING_TEX = "Interface\\AddOns\\GatherLabels\\Media\\Ring"
+local RING_TEX = ns.RING_TEX
 local RING_COLORS = ns.RING_COLORS
 
 local overlay, routeLayer
@@ -19,40 +19,36 @@ local pins, pinsUsed = {}, 0
 local lines, linesUsed = {}, 0
 local badges, badgesUsed = {}, 0
 
-local zoneSpots = {}
-local previewCache = { mapID = nil, version = -1, stops = nil }
+local FRAME_LEVEL_KEYS = { "PIN_FRAME_LEVEL_MAP_EXPLORATION", "PIN_FRAME_LEVEL_MAP_HIGHLIGHT", "PIN_FRAME_LEVEL_AREA_POI" }
+local ColorName = ns.ColorName
+local MapContinent = ns.MapContinent
+local WorldToMap = ns.WorldToMap
 
-local centerVec, scratchVec
-local tooltipNames, tooltipSeen = {}, {}
-local activeSeen
-
-local function CompareNames(a, b)
-  local ta, tb = activeSeen[a] or 0, activeSeen[b] or 0
-  if ta ~= tb then return ta > tb end
-  return a < b
-end
-
-local function CollectSpotNames(spot, out, seen)
-  wipe(out)
-  wipe(seen)
-  if spot and spot.n then
-    for name, t in pairs(spot.n) do
-      if ns.IsDrawn(name) then
-        out[#out + 1] = name
-        seen[name] = t or 1
-      end
+local zoneSpots, zoneSpotsPool = {}, {}
+local zoneSpotsCacheMap, zoneSpotsCacheCont, zoneSpotsCacheVer, zoneSpotsCacheFilterVer = nil, nil, -1, -1
+local collectOut, collectMapID, collectCont, collectCount
+local function CollectSpotVisitor(spot)
+  local name = ns.ShownName(spot)
+  if name then
+    local mx, my = WorldToMap(collectCont, spot.x, spot.y, collectMapID)
+    if mx then
+      collectCount = collectCount + 1
+      local entry = zoneSpotsPool[collectCount]
+      if not entry then entry = {}; zoneSpotsPool[collectCount] = entry end
+      entry.x, entry.y, entry.mx, entry.my, entry.name, entry.spot, entry.cave = spot.x, spot.y, mx, my, name, spot, spot.cave
+      collectOut[collectCount] = entry
     end
   end
-  activeSeen = seen
-  table.sort(out, CompareNames)
-  return out
 end
-
-local function ColorName(name)
-  local _, have, color = ns.SkillInfo(name)
-  local shown = ns.LabelName(name)
-  return have and ("|cff" .. color .. shown .. "|r") or shown
+local statsMapID, statsCont, statsCount
+local function StatsSpotVisitor(spot)
+  if ns.ShownName(spot) and WorldToMap(statsCont, spot.x, spot.y, statsMapID) then
+    statsCount = statsCount + 1
+  end
 end
+local previewCache = { mapID = nil, version = -1, stops = nil }
+local activeRouteCache = { mapID = nil, route = nil, stops = nil, version = -1, projected = nil }
+local statsCache = { mapID = nil, cont = nil, spotsVer = -1, filterVer = -1, count = 0 }
 
 local function MapFeatureEnabled()
   local db = ns.db
@@ -93,57 +89,23 @@ local function IsZoneOrSubzone(mapID)
   return info.mapType >= zoneType
 end
 
-local function MapContinent(mapID)
-  if not mapID or not (C_Map and C_Map.GetWorldPosFromMapPos and CreateVector2D) then return nil end
-  if not centerVec then centerVec = CreateVector2D(0.5, 0.5) end
-  local ok, continent = pcall(C_Map.GetWorldPosFromMapPos, mapID, centerVec)
-  if ok and continent then return continent end
-  return nil
-end
-
-local function WorldToMap(continent, x, y, mapID)
-  if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D) then return nil end
-  local vec
-  if not scratchVec then scratchVec = CreateVector2D(x, y) end
-  if scratchVec.SetXY then
-    scratchVec:SetXY(x, y)
-    vec = scratchVec
-  else
-    vec = CreateVector2D(x, y)
-  end
-  local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, vec, mapID)
-  if not ok or not pos or not pos.GetXY then return nil end
-  local mx, my = pos:GetXY()
-  if mx and my and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then
-    return mx, my
-  end
-end
-
 local function CollectTrackedSpotsForMap(mapID, continent, out)
-  wipe(out)
+  local fv = ns.filterVersion or 0
+  if out == zoneSpots and zoneSpotsCacheMap == mapID and zoneSpotsCacheCont == continent
+      and zoneSpotsCacheVer == cacheVersion and zoneSpotsCacheFilterVer == fv then
+    return zoneSpots
+  end
   local db = ns.db
-  if not db or not db.spots or not continent or not ns.ShownName then return out end
-  local cells = db.spots[continent]
-  if not cells then return out end
-  for _, list in pairs(cells) do
-    for i = 1, #list do
-      local spot = list[i]
-      local name = ns.ShownName(spot)
-      if name then
-        local mx, my = WorldToMap(continent, spot.x, spot.y, mapID)
-        if mx then
-          out[#out + 1] = {
-            x = spot.x,
-            y = spot.y,
-            mx = mx,
-            my = my,
-            name = name,
-            spot = spot,
-            cave = spot.cave,
-          }
-        end
-      end
-    end
+  if not db or not db.spots or not continent or not ns.ShownName or not db.spots[continent] then
+    for i = 1, #out do out[i] = nil end
+    return out
+  end
+  collectOut, collectMapID, collectCont, collectCount = out, mapID, continent, 0
+  local bounds = ns.ZoneWorldBounds and ns.ZoneWorldBounds(mapID)
+  ns.ForEachSpotInBounds(continent, bounds, CollectSpotVisitor)
+  for i = collectCount + 1, #out do out[i] = nil end
+  if out == zoneSpots then
+    zoneSpotsCacheMap, zoneSpotsCacheCont, zoneSpotsCacheVer, zoneSpotsCacheFilterVer = mapID, continent, cacheVersion, fv
   end
   return out
 end
@@ -155,33 +117,10 @@ end
 local function PinOnEnter(self)
   if not GameTooltip then return end
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-  local names = CollectSpotNames(self.spot, tooltipNames, tooltipSeen)
-  if #names == 0 and self.name then names[1] = self.name end
-  for i, name in ipairs(names) do
-    local icon = ns.Icon(name)
-    local text = icon and ("|T" .. icon .. ":0|t " .. name) or name
-    if i == 1 then GameTooltip:SetText(text) else GameTooltip:AddLine(text, 1, 1, 1) end
-    local skill = ns.SkillText and ns.SkillText(name)
-    if skill then GameTooltip:AddLine("   " .. skill) end
-    if ns.db and ns.db.showValue and ns.NodePrice then
-      local price, isAH = ns.NodePrice(name)
-      if isAH and price and price > 0 then
-        GameTooltip:AddLine("   AH: " .. ns.Money(price, true), 0.72, 0.67, 0.56)
-      end
-    end
-  end
-  if self.spot and self.spot.cave then
-    GameTooltip:AddLine("In a cave or building", 0.8, 0.6, 0.4)
-  end
-  if ns.AppendSpotHistory then ns.AppendSpotHistory(GameTooltip, self.spot) end
   local playerContinent = ns.PlayerWorldPos and ns.PlayerWorldPos()
-  if playerContinent and playerContinent == self.continent then
-    GameTooltip:AddLine("Click: show an arrow to it", 0.5, 0.8, 1)
-  end
-  if #names > 1 then
-    GameTooltip:AddLine("Different nodes can spawn here.", 0.6, 0.6, 0.6, true)
-  end
-  GameTooltip:Show()
+  ns.PopulateSpotTooltip(GameTooltip, self.spot, nil, self.name, {
+    showClickHint = (playerContinent and playerContinent == self.continent) and true or false,
+  })
 end
 
 local function PinOnLeave()
@@ -283,17 +222,29 @@ local function ResolveRouteStops(mapID, continent, spots)
   local active = ns.CurrentRoute and ns.CurrentRoute()
   if active and active.continent == continent and active.stops and #active.stops >= 2
       and (not perZone or not active.mapID or active.mapID == mapID) then
-    local projected = {}
-    local activeIdx = nil
-    for i = 1, #active.stops do
-      local s = active.stops[i]
-      local mx, my = WorldToMap(continent, s.x, s.y, mapID)
-      if mx and (not perZone or not ns.SpotInZone or ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true)) then
-        projected[#projected + 1] = { x = s.x, y = s.y, mx = mx, my = my, name = s.name, origIndex = i }
-        if i == active.index then activeIdx = #projected end
+    local ac = activeRouteCache
+    local projected
+    if ac.mapID == mapID and ac.route == active and ac.stops == active.stops and ac.version == cacheVersion and ac.projected then
+      projected = ac.projected
+    else
+      projected = {}
+      for i = 1, #active.stops do
+        local s = active.stops[i]
+        local mx, my = WorldToMap(continent, s.x, s.y, mapID)
+        if mx and (not perZone or not ns.SpotInZone or ns.SpotInZone(continent, mapID, s.x, s.y, s.spot, true)) then
+          projected[#projected + 1] = { x = s.x, y = s.y, mx = mx, my = my, name = s.name, origIndex = i }
+        end
       end
+      ac.mapID, ac.route, ac.stops, ac.version, ac.projected = mapID, active, active.stops, cacheVersion, projected
     end
     if #projected >= 2 then
+      local activeIdx = nil
+      for i = 1, #projected do
+        if projected[i].origIndex == active.index then
+          activeIdx = i
+          break
+        end
+      end
       return projected, true, activeIdx
     end
   end
@@ -366,12 +317,14 @@ local function Redraw()
   local spots = CollectTrackedSpotsForMap(mapID, continent, zoneSpots)
   local invScale = 1 / scale
 
-  -- Draw node pins when enabled.
+  -- Draw node pins when enabled (dirty-checked per widget to minimize zoom/pan churn).
   if db.mapEnabled then
     local size = tonumber(db.mapIconSize) or 14
     local alpha = (tonumber(db.mapAlpha) or 90) / 100
     local useRings = db.mapRings and true or false
+    local wantSize = useRings and math.max(size + 2, 14) or size
     local showLabels = db.mapLabels and true or false
+    local roundIcons = db.roundIcons and true or false
 
     for i = 1, #spots do
       local s = spots[i]
@@ -380,36 +333,63 @@ local function Redraw()
       pin.name = s.name
       pin.wx, pin.wy = s.x, s.y
       pin.continent = continent
-      pin:SetScale(invScale)
-      pin:SetSize(useRings and math.max(size + 2, 14) or size, useRings and math.max(size + 2, 14) or size)
-      pin:SetAlpha(alpha)
-      pin:ClearAllPoints()
-      pin:SetPoint("CENTER", overlay, "TOPLEFT", (s.mx * w) / invScale, -(s.my * h) / invScale)
+      if pin._scale ~= invScale then
+        pin._scale = invScale
+        pin:SetScale(invScale)
+      end
+      if pin._size ~= wantSize then
+        pin._size = wantSize
+        pin:SetSize(wantSize, wantSize)
+      end
+      if pin._alpha ~= alpha then
+        pin._alpha = alpha
+        pin:SetAlpha(alpha)
+      end
+      local px, py = (s.mx * w) / invScale, -(s.my * h) / invScale
+      if pin._px ~= px or pin._py ~= py then
+        pin._px, pin._py = px, py
+        pin:ClearAllPoints()
+        pin:SetPoint("CENTER", overlay, "TOPLEFT", px, py)
+      end
 
+      if pin._useRings ~= useRings then
+        pin._useRings = useRings
+        pin.ring:SetShown(useRings)
+        pin.bg:SetShown(not useRings)
+        pin.icon:SetShown(not useRings)
+      end
       if useRings then
         local cat = ns.Category(s.name) or (s.spot and s.spot.c) or "herb"
-        local c = RING_COLORS[cat] or RING_COLORS.herb
-        pin.bg:Hide()
-        pin.icon:Hide()
-        pin.ring:SetVertexColor(c[1], c[2], c[3], 1)
-        pin.ring:Show()
+        if pin._ringCat ~= cat then
+          pin._ringCat = cat
+          local c = RING_COLORS[cat] or RING_COLORS.herb
+          pin.ring:SetVertexColor(c[1], c[2], c[3], 1)
+        end
       else
-        pin.ring:Hide()
-        ns.SetRound(pin, ns.db.roundIcons)
-        pin.bg:Show()
-        pin.icon:SetTexture(ns.Icon(s.name))
-        pin.icon:Show()
+        ns.SetRound(pin, roundIcons)
+        local tex = ns.Icon(s.name)
+        if pin._tex ~= tex then
+          pin._tex = tex
+          pin.icon:SetTexture(tex)
+        end
       end
 
       if showLabels then
         local lbl = ColorName(s.name)
         if s.cave then lbl = lbl .. " |cffc8a070(cave)|r" end
-        pin.label:SetText(lbl)
-        pin.label:Show()
-      else
+        if pin._text ~= lbl then
+          pin._text = lbl
+          pin.label:SetText(lbl)
+        end
+        if not pin._labelShown then
+          pin._labelShown = true
+          pin.label:Show()
+        end
+      elseif pin._labelShown ~= false then
+        pin._labelShown = false
         pin.label:Hide()
       end
-      pin:Show()
+      if not pin:IsShown() then pin:Show() end
     end
   end
 
@@ -422,44 +402,73 @@ local function Redraw()
       local n = #routeStops
       for i = 1, n do
         local a = routeStops[i]
-        local b = routeStops[i % n + 1]
+        local nextIdx = (i < n) and (i + 1) or 1
+        local b = routeStops[nextIdx]
         local line = GetLine()
-        local isCurrentLeg = isActive and activeIdx and ((i % n + 1) == activeIdx)
-        line:SetThickness((isCurrentLeg and (baseWidth * 1.4) or baseWidth) / scale)
-        if isActive then
-          line:SetColorTexture(1, isCurrentLeg and 0.9 or 0.78, isCurrentLeg and 0.15 or 0.1,
-            isCurrentLeg and math.min(1, routeAlpha + 0.2) or (routeAlpha * 0.7))
-        else
-          line:SetColorTexture(0.35, 0.88, 0.95, routeAlpha * 0.85)
+        local isCurrentLeg = isActive and activeIdx and (nextIdx == activeIdx)
+        local thick = (isCurrentLeg and (baseWidth * 1.4) or baseWidth) / scale
+        if line._thick ~= thick then
+          line._thick = thick
+          line:SetThickness(thick)
         end
-        line:SetStartPoint("TOPLEFT", routeLayer, a.mx * w, -a.my * h)
-        line:SetEndPoint("TOPLEFT", routeLayer, b.mx * w, -b.my * h)
-        line:Show()
+        local colKey = isActive and (isCurrentLeg and 2 or 1) or 0
+        if line._colKey ~= colKey or line._rAlpha ~= routeAlpha then
+          line._colKey, line._rAlpha = colKey, routeAlpha
+          if isActive then
+            line:SetColorTexture(1, isCurrentLeg and 0.9 or 0.78, isCurrentLeg and 0.15 or 0.1,
+              isCurrentLeg and math.min(1, routeAlpha + 0.2) or (routeAlpha * 0.7))
+          else
+            line:SetColorTexture(0.35, 0.88, 0.95, routeAlpha * 0.85)
+          end
+        end
+        local x1, y1, x2, y2 = a.mx * w, -a.my * h, b.mx * w, -b.my * h
+        if line._x1 ~= x1 or line._y1 ~= y1 or line._x2 ~= x2 or line._y2 ~= y2 then
+          line._x1, line._y1, line._x2, line._y2 = x1, y1, x2, y2
+          line:SetStartPoint("TOPLEFT", routeLayer, x1, y1)
+          line:SetEndPoint("TOPLEFT", routeLayer, x2, y2)
+        end
+        if not line:IsShown() then line:Show() end
       end
 
       if db.mapRouteNumbers then
         for i = 1, n do
           local s = routeStops[i]
           local badge = GetBadge()
-          badge:SetScale(invScale)
-          badge:ClearAllPoints()
-          badge:SetPoint("BOTTOMLEFT", overlay, "TOPLEFT", (s.mx * w) / invScale + 4, -(s.my * h) / invScale + 4)
-          local isNext = isActive and activeIdx == i
-          if isNext then
-            badge.text:SetText("|cffffd100" .. i .. "|r")
-          else
-            badge.text:SetText("|cffffffff" .. i .. "|r")
+          if badge._scale ~= invScale then
+            badge._scale = invScale
+            badge:SetScale(invScale)
           end
-          badge:SetWidth(math.max(16, (badge.text:GetStringWidth() or 8) + 8))
-          badge:Show()
+          local bx, by = (s.mx * w) / invScale + 4, -(s.my * h) / invScale + 4
+          if badge._bx ~= bx or badge._by ~= by then
+            badge._bx, badge._by = bx, by
+            badge:ClearAllPoints()
+            badge:SetPoint("BOTTOMLEFT", overlay, "TOPLEFT", bx, by)
+          end
+          local isNext = isActive and activeIdx == i
+          local bText = isNext and ("|cffffd100" .. i .. "|r") or ("|cffffffff" .. i .. "|r")
+          if badge._text ~= bText then
+            badge._text = bText
+            badge.text:SetText(bText)
+            badge:SetWidth(math.max(16, (badge.text:GetStringWidth() or 8) + 8))
+          end
+          if not badge:IsShown() then badge:Show() end
         end
       end
     end
   end
 
-  for i = pinsUsed + 1, #pins do pins[i]:Hide() end
-  for i = linesUsed + 1, #lines do lines[i]:Hide() end
-  for i = badgesUsed + 1, #badges do badges[i]:Hide() end
+  for i = pinsUsed + 1, #pins do
+    local p = pins[i]
+    if p:IsShown() then p:Hide() end
+  end
+  for i = linesUsed + 1, #lines do
+    local l = lines[i]
+    if l:IsShown() then l:Hide() end
+  end
+  for i = badgesUsed + 1, #badges do
+    local b = badges[i]
+    if b:IsShown() then b:Hide() end
+  end
 end
 
 local function TargetFrameLevel(canvas)
@@ -467,8 +476,8 @@ local function TargetFrameLevel(canvas)
   local mgr = WorldMapFrame and WorldMapFrame.pinFrameLevelsManager
   if mgr and mgr.GetValidFrameLevel then
     local best = base
-    for _, key in ipairs({ "PIN_FRAME_LEVEL_MAP_EXPLORATION", "PIN_FRAME_LEVEL_MAP_HIGHLIGHT", "PIN_FRAME_LEVEL_AREA_POI" }) do
-      local ok, lvl = pcall(mgr.GetValidFrameLevel, mgr, key)
+    for i = 1, #FRAME_LEVEL_KEYS do
+      local ok, lvl = pcall(mgr.GetValidFrameLevel, mgr, FRAME_LEVEL_KEYS[i])
       if ok and type(lvl) == "number" and lvl > best then best = lvl end
     end
     if best > base then
@@ -567,15 +576,31 @@ function ns.RefreshMap()
   SyncVisibility()
 end
 
--- Live summary for the Map settings tab.
+-- Live summary for the Map settings tab (cached by mapID, continent, spotsVersion, filterVersion).
 function ns.MapZoneStats()
   local mapID = ns.ZoneMap and ns.ZoneMap()
   local continent = ns.PlayerWorldPos and ns.PlayerWorldPos()
   if not continent and mapID then continent = MapContinent(mapID) end
   local tracked = 0
   if mapID and continent then
-    local temp = CollectTrackedSpotsForMap(mapID, continent, {})
-    tracked = #temp
+    local sv, fv = ns.spotsVersion or 0, ns.filterVersion or 0
+    if statsCache.mapID == mapID and statsCache.cont == continent
+        and statsCache.spotsVer == sv and statsCache.filterVer == fv then
+      tracked = statsCache.count
+    elseif zoneSpotsCacheMap == mapID and zoneSpotsCacheCont == continent
+        and zoneSpotsCacheVer == cacheVersion and zoneSpotsCacheFilterVer == fv then
+      tracked = #zoneSpots
+      statsCache.mapID, statsCache.cont, statsCache.spotsVer, statsCache.filterVer, statsCache.count = mapID, continent, sv, fv, tracked
+    else
+      local db = ns.db
+      if db and db.spots and db.spots[continent] and ns.ShownName then
+        statsMapID, statsCont, statsCount = mapID, continent, 0
+        local bounds = ns.ZoneWorldBounds and ns.ZoneWorldBounds(mapID)
+        ns.ForEachSpotInBounds(continent, bounds, StatsSpotVisitor)
+        tracked = statsCount
+      end
+      statsCache.mapID, statsCache.cont, statsCache.spotsVer, statsCache.filterVer, statsCache.count = mapID, continent, sv, fv, tracked
+    end
   end
   local active = ns.CurrentRoute and ns.CurrentRoute()
   local routeStops = active and active.stops and #active.stops or 0

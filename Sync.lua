@@ -11,8 +11,12 @@ local CAT_TO_CODE = { herb = "h", ore = "o", fish = "f", treasure = "t" }
 local CODE_TO_CAT = { h = "herb", o = "ore", f = "fish", t = "treasure" }
 
 local lastSendTime = 0
-local recentSent = {}
+local recentSent, recentSentCount = {}, 0
 ns.syncReceived = 0
+
+function ns.SyncReceivedCount()
+  return ns.syncReceived or 0
+end
 
 -- 1.15.4: limits on what other players can send us.
 local PER_SENDER = 20        -- messages per sender ...
@@ -25,11 +29,11 @@ local storedAt = 0
 local redrawPending = false
 
 local function CountStored()
-  local n = 0
-  for _, cells in pairs(ns.db.spots or {}) do
-    for _, list in pairs(cells) do n = n + #list end
+  if ns.CountSpots then
+    local _, total = ns.CountSpots()
+    return total
   end
-  return n
+  return 0
 end
 
 local function AllowSender(sender, now)
@@ -53,8 +57,7 @@ local function RedrawSoon()
   redrawPending = true
   local function Go()
     redrawPending = false
-    if ns.OnSpotsChanged then ns.OnSpotsChanged() end
-    if ns.OnSettingsChanged then ns.OnSettingsChanged() end
+    if ns.NotifySpotsChanged then ns.NotifySpotsChanged() end
   end
   if C_Timer and C_Timer.After then C_Timer.After(2, Go) else Go() end
 end
@@ -87,6 +90,20 @@ function ns.OnSyncNewSpot(continent, x, y, name, category, cave)
   if now - lastSendTime < SEND_COOLDOWN then return end
   local dedupKey = string.format("%d:%.0f:%.0f:%s:%s", continent, x / 10, y / 10, code, name)
   if recentSent[dedupKey] and (now - recentSent[dedupKey]) < 300 then return end
+  if not recentSent[dedupKey] then
+    recentSentCount = recentSentCount + 1
+    if recentSentCount > 32 then
+      local remaining = 0
+      for k, t in pairs(recentSent) do
+        if now - t >= 300 then
+          recentSent[k] = nil
+        else
+          remaining = remaining + 1
+        end
+      end
+      recentSentCount = remaining
+    end
+  end
   recentSent[dedupKey] = now
   lastSendTime = now
 
@@ -158,44 +175,43 @@ end)
 
 local function SpotInZone(continent, mapID, x, y)
   if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D and mapID) then return true end
-  local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(x, y), mapID)
-  if not ok or not pos then return false end
-  local mx, my = pos:GetXY()
-  return mx >= 0 and mx <= 1 and my >= 0 and my <= 1
+  return ns.WorldToMap(continent, x, y, mapID) ~= nil
 end
 
 function ns.ExportSpots(zoneOnly)
   local db = ns.db
   if not db or not db.spots then return "GL1:", 0 end
-  local filterCont, filterMap
+  local filterCont, filterMap, bounds
   if zoneOnly then
     filterCont = ns.PlayerWorldPos and ns.PlayerWorldPos()
     filterMap = ns.ZoneMap and ns.ZoneMap()
     if not filterCont or not filterMap then return "GL1:", 0 end
+    bounds = ns.ZoneWorldBounds and ns.ZoneWorldBounds(filterMap)
   end
   local out = { "GL1:" }
   local count = 0
-  for continent, cells in pairs(db.spots) do
-    if not filterCont or continent == filterCont then
-      for _, list in pairs(cells) do
-        for _, spot in ipairs(list) do
-          local code = CAT_TO_CODE[spot.c]
-          if code and (not filterMap or SpotInZone(continent, filterMap, spot.x, spot.y)) then
-            local names = {}
-            for name in pairs(spot.n or {}) do
-              if type(name) == "string" and name ~= "" and not name:find("[|,;\r\n]") then
-                names[#names + 1] = name
-              end
-            end
-            if #names > 0 then
-              table.sort(names)
-              count = count + 1
-              out[#out + 1] = string.format("%d,%.1f,%.1f,%s,%d,%s",
-                continent, spot.x, spot.y, code, spot.cave and 1 or 0, table.concat(names, "|"))
-            end
-          end
+  local curCont
+  local function EmitSpot(spot)
+    local code = CAT_TO_CODE[spot.c]
+    if code and (not filterMap or SpotInZone(curCont, filterMap, spot.x, spot.y)) then
+      local names = {}
+      for name in pairs(spot.n or {}) do
+        if type(name) == "string" and name ~= "" and not name:find("[|,;\r\n]") then
+          names[#names + 1] = name
         end
       end
+      if #names > 0 then
+        table.sort(names)
+        count = count + 1
+        out[#out + 1] = string.format("%d,%.1f,%.1f,%s,%d,%s",
+          curCont, spot.x, spot.y, code, spot.cave and 1 or 0, table.concat(names, "|"))
+      end
+    end
+  end
+  for continent in pairs(db.spots) do
+    if not filterCont or continent == filterCont then
+      curCont = continent
+      ns.ForEachSpotInBounds(continent, bounds, EmitSpot)
     end
   end
   if count == 0 then return "GL1:", 0 end
@@ -204,7 +220,7 @@ end
 
 function ns.ImportSpots(raw)
   if type(raw) ~= "string" then return 0, 0, 0 end
-  local body = raw:gsub("^%s+", ""):gsub("%s+$", "")
+  local body = ns.Trim(raw)
   if body:sub(1, 4) ~= "GL1:" then return 0, 0, 1 end
   body = body:sub(5)
   if body == "" then return 0, 0, 0 end
@@ -224,6 +240,7 @@ function ns.ImportSpots(raw)
             local name = ns.Canon and ns.Canon(rawName) or rawName
             if not ns.NODES[name] and not ns.db.learned[name] then
               ns.db.learned[name] = category
+              ns.namesVersion = (ns.namesVersion or 0) + 1
             end
             local _, isNew = ns.AddSighting(continent, x, y, name, category, false, cave, true)
             if isNew then spotAdded = true end
@@ -247,27 +264,22 @@ end
 
 local dialog
 
-local function BuildDialog()
-  local ok, f = pcall(CreateFrame, "Frame", "GatherLabelsSyncDialog", UIParent, "BackdropTemplate")
-  if not ok or not f then f = CreateFrame("Frame", "GatherLabelsSyncDialog", UIParent) end
-  f:SetSize(460, 320)
-  f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
-  f:SetFrameStrata("FULLSCREEN_DIALOG")
-  f:SetToplevel(true)
-  f:SetClampedToScreen(true)
-  f:SetMovable(true)
-  f:EnableMouse(true)
-  f:RegisterForDrag("LeftButton")
-  f:SetScript("OnDragStart", f.StartMoving)
-  f:SetScript("OnDragStop", f.StopMovingOrSizing)
-  S.Plate(f)
+local function PopulateExport(f, zoneOnly)
+  local str, n = ns.ExportSpots(zoneOnly)
+  f.edit:SetText(str)
+  f.edit:HighlightText()
+  f.edit:SetFocus()
+  if zoneOnly then
+    f.status:SetText(string.format("Exported |cffffffff%d|r spots from this zone. Press Ctrl+C to copy.", n))
+  else
+    f.status:SetText(string.format("Exported |cffffffff%d|r total spots. Press Ctrl+C to copy.", n))
+  end
+end
 
-  local title = S.Label(f, "Import & Export Spots", "GameFontNormalLarge")
-  title:SetPoint("TOPLEFT", 16, -14)
-  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetSize(24, 24)
-  close:SetPoint("TOPRIGHT", -4, -4)
-  close:SetScript("OnClick", function() f:Hide() end)
+local function BuildDialog()
+  local f = S.Dialog("GatherLabelsSyncDialog", 460, 320, "Import & Export Spots", {
+    offsetY = 20, movable = true, closeButton = true,
+  })
 
   local help = S.Help(f, "Copy a GL1 string to back up or share spots, or paste one below and click Import.", 428)
   help:SetPoint("TOPLEFT", 16, -38)
@@ -298,23 +310,11 @@ local function BuildDialog()
 
   local expZone = S.Button(f, "Export zone", 100, "Export zone", "Export saved spots in your current zone.")
   expZone:SetPoint("BOTTOMLEFT", 14, 10)
-  expZone:SetScript("OnClick", function()
-    local str, n = ns.ExportSpots(true)
-    edit:SetText(str)
-    edit:HighlightText()
-    edit:SetFocus()
-    f.status:SetText(string.format("Exported |cffffffff%d|r spots from this zone. Press Ctrl+C to copy.", n))
-  end)
+  expZone:SetScript("OnClick", function() PopulateExport(f, true) end)
 
   local expAll = S.Button(f, "Export all", 96, "Export all", "Export every saved spot on your account.")
   expAll:SetPoint("LEFT", expZone, "RIGHT", 6, 0)
-  expAll:SetScript("OnClick", function()
-    local str, n = ns.ExportSpots(false)
-    edit:SetText(str)
-    edit:HighlightText()
-    edit:SetFocus()
-    f.status:SetText(string.format("Exported |cffffffff%d|r total spots. Press Ctrl+C to copy.", n))
-  end)
+  expAll:SetScript("OnClick", function() PopulateExport(f, false) end)
 
   local impBtn = S.Button(f, "Import", 90, "Import", "Merge pasted GL1 spots into your saved spots (duplicates are skipped).")
   impBtn:SetPoint("LEFT", expAll, "RIGHT", 6, 0)
@@ -332,8 +332,6 @@ local function BuildDialog()
   doneBtn:SetPoint("BOTTOMRIGHT", -14, 10)
   doneBtn:SetScript("OnClick", function() f:Hide() end)
 
-  if S.CloseOnEscape then S.CloseOnEscape(f) end
-  f:Hide()
   dialog = f
   return f
 end
@@ -342,11 +340,7 @@ function ns.ShowSyncDialog(mode)
   local f = dialog or BuildDialog()
   f:Show()
   if mode == "export" then
-    local str, n = ns.ExportSpots(true)
-    f.edit:SetText(str)
-    f.edit:HighlightText()
-    f.edit:SetFocus()
-    f.status:SetText(string.format("Exported |cffffffff%d|r spots from this zone. Press Ctrl+C to copy.", n))
+    PopulateExport(f, true)
   else
     f.edit:SetText("")
     f.edit:SetFocus()

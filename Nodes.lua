@@ -33,6 +33,12 @@ ns.CATEGORIES = {
   { key = "treasure", label = "Treasure", fallbackIcon = "Interface\\Icons\\INV_Box_02" },
 }
 
+-- Shared media & distance constants used across minimap pins, world map, HUD, and glow.
+ns.MEDIA = "Interface\\AddOns\\GatherLabels\\Media\\"
+ns.RING_TEX = ns.MEDIA .. "Ring"
+ns.GLOW_TEX = ns.MEDIA .. "Glow"
+ns.COVER_DIST_SQ = 225 -- 15 yards
+
 -- Shared category ring colours used across minimap pins, world map, and Farm HUD.
 ns.RING_COLORS = {
   herb = { 0.35, 0.95, 0.35 },
@@ -470,29 +476,34 @@ ns.SHORT = {
 local SKIP_WORD = { Vein = true, Deposit = true, Mineral = true, School = true, Pool = true,
   Swarm = true, of = true, the = true, Chunk = true, Formation = true }
 local autoShort = {}
+local shortWords, shortInitials = {}, {}
 
 function ns.ShortName(name)
   if type(name) ~= "string" then return name end
   local own = ns.SHORT[name] or autoShort[name]
   if own then return own end
-  local words = {}
+  wipe(shortWords)
+  local nw = 0
   for w in name:gmatch("[^%s]+") do
-    if not SKIP_WORD[w] then words[#words + 1] = w end
+    if not SKIP_WORD[w] then
+      nw = nw + 1
+      shortWords[nw] = w
+    end
   end
   local short
   local cat = ns.Category and ns.Category(name)
-  if (cat == "fish" or cat == "treasure") and #words > 0 then
+  if (cat == "fish" or cat == "treasure") and nw > 0 then
     -- Pools and chests keep their words, just without "School", "Pool"...
-    short = table.concat(words, " ")
-  elseif #words == 0 then
+    short = table.concat(shortWords, " ", 1, nw)
+  elseif nw == 0 then
     short = name
-  elseif #words == 1 then
-    local w = words[1]
+  elseif nw == 1 then
+    local w = shortWords[1]
     short = (#w <= 6) and w or w:sub(1, 4)
   else
-    local t = {}
-    for i, w in ipairs(words) do t[i] = w:match("%a") or "" end
-    short = table.concat(t):upper()
+    wipe(shortInitials)
+    for i = 1, nw do shortInitials[i] = shortWords[i]:match("%a") or "" end
+    short = table.concat(shortInitials, "", 1, nw):upper()
     if short == "" then short = name end
   end
   autoShort[name] = short

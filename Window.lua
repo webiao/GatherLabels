@@ -9,21 +9,27 @@ local frame
 -- spots are saved for it.
 local ROWS, ROW_HEIGHT = 18, 24
 
+-- Shared alternating row stripe helper (used by NodeList and ZoneScrollList).
+local function AddRowStripe(box, i, rowH)
+  if i % 2 == 0 then
+    local stripe = box:CreateTexture(nil, "BACKGROUND", nil, 1)
+    stripe:SetPoint("TOPLEFT", 4, -4 - (i - 1) * rowH)
+    stripe:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", -4, -4 - i * rowH)
+    stripe:SetColorTexture(1, 1, 1, 0.03)
+  end
+end
+
 local function NodeList(parent, category, width)
   local box = S.Box(parent)
   box:SetSize(width, ROWS * ROW_HEIGHT + 10)
   box.offset = 0
   box.rows = {}
+  box.filtered = {}
   for i = 1, ROWS do
     local row = CreateFrame("CheckButton", nil, box, "UICheckButtonTemplate")
     row:SetSize(22, 22)
     row:SetPoint("TOPLEFT", 6, -5 - (i - 1) * ROW_HEIGHT)
-    if i % 2 == 0 then
-      local stripe = box:CreateTexture(nil, "BACKGROUND", nil, 1)
-      stripe:SetPoint("TOPLEFT", 4, -4 - (i - 1) * ROW_HEIGHT)
-      stripe:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", -4, -4 - i * ROW_HEIGHT)
-      stripe:SetColorTexture(1, 1, 1, 0.03)
-    end
+    AddRowStripe(box, i, ROW_HEIGHT)
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(18, 18)
     row.icon:SetPoint("LEFT", row, "RIGHT", 2, 0)
@@ -47,48 +53,76 @@ local function NodeList(parent, category, width)
   function box:Refresh(counts)
     local allNames = ns.NamesFor(category)
     local q = self.page and self.page.searchQuery or ""
-    q = q:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    q = ns.Trim(q:lower())
     local names
     if q == "" then
       names = allNames
     else
-      names = {}
-      for _, name in ipairs(allNames) do
-        local short = ns.SHORT_NAMES and ns.SHORT_NAMES[name]
+      names = self.filtered
+      local nf = 0
+      for i = 1, #allNames do
+        local name = allNames[i]
+        local short = (ns.SHORT and ns.SHORT[name]) or (ns.ShortName and ns.ShortName(name))
         if name:lower():find(q, 1, true) or (short and short:lower():find(q, 1, true)) then
-          names[#names + 1] = name
+          nf = nf + 1
+          names[nf] = name
         end
       end
+      for i = nf + 1, #names do names[i] = nil end
     end
     local maxOffset = math.max(0, #names - ROWS)
     self.offset = math.min(math.max(self.offset, 0), maxOffset)
-    for i, row in ipairs(self.rows) do
+    for i = 1, ROWS do
+      local row = self.rows[i]
       local name = names[self.offset + i]
       row.name = name
       if name then
         row:SetChecked(ns.IsShownName(name))
-        row.icon:SetTexture(ns.Icon(name))
+        local tex = ns.Icon(name)
+        if row._tex ~= tex then
+          row._tex = tex
+          row.icon:SetTexture(tex)
+        end
         -- Skill it needs, coloured against yours.
         local need, _, color = ns.SkillInfo(name)
-        row.text:SetText(need and (name .. "  |cff" .. color .. need .. "|r") or name)
-        row:SetAlpha((ns.TooLow(name) or ns.IsGrey(name)) and 0.5 or 1)
+        local txt = need and (name .. "  |cff" .. color .. need .. "|r") or name
+        if row._txt ~= txt then
+          row._txt = txt
+          row.text:SetText(txt)
+        end
+        local alpha = (ns.TooLow(name) or ns.IsGrey(name)) and 0.5 or 1
+        if row._alpha ~= alpha then
+          row._alpha = alpha
+          row:SetAlpha(alpha)
+        end
         local n = counts[name] or 0
-        row.count:SetText(n == 0 and "" or n == 1 and "1 spot" or (n .. " spots"))
+        local cTxt = n == 0 and "" or n == 1 and "1 spot" or (n .. " spots")
+        if row._cTxt ~= cTxt then
+          row._cTxt = cTxt
+          row.count:SetText(cTxt)
+        end
       end
-      row:SetShown(name ~= nil)
+      if row._shown ~= (name ~= nil) then
+        row._shown = (name ~= nil)
+        row:SetShown(row._shown)
+      end
     end
+    local posTxt = ""
     if #names > ROWS then
-      self.position:SetText(string.format("%d-%d of %d, scroll for more", self.offset + 1,
-        math.min(self.offset + ROWS, #names), #names))
-    else
-      self.position:SetText("")
+      posTxt = string.format("%d-%d of %d, scroll for more", self.offset + 1,
+        math.min(self.offset + ROWS, #names), #names)
+    end
+    if self._posTxt ~= posTxt then
+      self._posTxt = posTxt
+      self.position:SetText(posTxt)
     end
   end
 
   box:EnableMouseWheel(true)
   box:SetScript("OnMouseWheel", function(self, delta)
     self.offset = self.offset - delta * (IsShiftKeyDown() and ROWS or 3)
-    ns.OnSettingsChanged()
+    local counts = ns.CountSpots()
+    self:Refresh(counts)
   end)
   return box
 end
@@ -96,20 +130,7 @@ end
 local forgetConfirm
 local function ShowForgetConfirm()
   if not forgetConfirm then
-    local ok, box = pcall(CreateFrame, "Frame", "GatherLabelsForgetConfirm", UIParent, "BackdropTemplate")
-    if not ok or not box then box = CreateFrame("Frame", "GatherLabelsForgetConfirm", UIParent) end
-    box:SetSize(340, 118)
-    box:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
-    box:SetFrameStrata("FULLSCREEN_DIALOG")
-    box:SetToplevel(true)
-    box:SetClampedToScreen(true)
-    box:EnableMouse(true)
-    S.Plate(box)
-    if not box.SetBackdrop then
-      local bg = box:CreateTexture(nil, "BACKGROUND")
-      bg:SetAllPoints()
-      bg:SetColorTexture(0.06, 0.045, 0.03, 0.95)
-    end
+    local box = S.Dialog("GatherLabelsForgetConfirm", 340, 118, nil, { offsetY = 40 })
     local msg = S.Label(box, "Forget every saved herb and ore spot, for all your characters?", "GameFontHighlight")
     msg:SetPoint("TOPLEFT", 16, -16)
     msg:SetPoint("TOPRIGHT", -16, -16)
@@ -124,8 +145,6 @@ local function ShowForgetConfirm()
     local no = S.Button(box, NO or "No", 90)
     no:SetPoint("BOTTOMLEFT", box, "BOTTOM", 6, 14)
     no:SetScript("OnClick", function() box:Hide() end)
-    if S.CloseOnEscape then S.CloseOnEscape(box) end
-    box:Hide()
     forgetConfirm = box
   end
   forgetConfirm:Show()
@@ -215,42 +234,46 @@ local function BuildSettingsPage(page)
 
   S.Divider(page, W + 18, 0, 490)
 
-  -- Right column: look, saved spots.
+  -- Right column: look, saved spots (stacked so hidden Scan detail leaves no gap on Retail).
   local x, RW = W + 36, 250
   S.Header(page, "Look", x, 0, RW)
   page.slider = S.Slider(page, "Icon size", RW - 12, 10, 24, 1,
     function(v) return tostring(v) end,
     function(v) if ns.db.iconSize ~= v then ns.Set("iconSize", v) end end)
-  page.slider:SetPoint("TOPLEFT", x + 6, -42)
   local DETAIL_NAMES = { "Lightest", "Normal", "Most exact" }
   page.detail = S.Slider(page, "Scan detail", RW - 12, 1, 3, 1,
     function(v) return DETAIL_NAMES[v] or "" end,
     function(v) if ns.db.scanDetail ~= v then ns.Set("scanDetail", v) end end)
-  page.detail:SetPoint("TOPLEFT", x + 6, -96)
   S.Tip(page.detail, "Scan detail", "Lightest is easiest on the game. Most exact catches dots right at the minimap's edge.")
+  page.detail:SetShown(ns.ScannerAvailable())
 
   -- 1.8.0: the sparkle only shows near the node (same as Quest Glint).
   page.range = S.Slider(page, "Sparkle only closer than", RW - 12, 20, 150, 5,
     function(v) return v .. " yd" end,
     function(v) if ns.db.shineRange ~= v then ns.Set("shineRange", v) end end)
-  page.range:SetPoint("TOPLEFT", x + 6, -150)
   S.Tip(page.range, "Sparkle only closer than", "The star over a node shows once you're this close. Farther away, the arrow still points the way.")
   page.animCheck = S.Check(page, "Sparkle moves", nil,
     function(on) ns.Set("shineAnim", on) end, "The star twinkles and a faint ring ripples out. Off: a still star.")
-  page.animCheck:SetPoint("TOPLEFT", x, -198)
+  page.slider.height = 54
+  page.detail.height = 54
+  page.range.height = 48
+  local ry = S.Stack({ page.slider, page.detail, page.range, page.animCheck }, x + 6, -42)
+  page.animCheck:ClearAllPoints()
+  page.animCheck:SetPoint("TOPLEFT", x, ry + 26)
+  ry = ry - 6
 
-  S.Header(page, "Saved spots", x, -228, RW)
+  page.spotsHeader = S.Header(page, "Saved spots", x, ry, RW)
   page.stats = S.Label(page, "", "GameFontHighlight")
-  page.stats:SetPoint("TOPLEFT", x, -248)
+  page.stats:SetPoint("TOPLEFT", x, ry - 20)
   page.stats:SetSpacing(3)
   local hint = S.Help(page, ns.ScannerAvailable()
     and "Turn on Find Herbs, Find Minerals, Find Fish or Find Treasure. Click an icon on the minimap for an arrow to it."
     or "Hover each dot on the minimap once, or gather the node, and its icon "
     .. "stays there for good. Click an icon for an arrow to it.", RW)
-  hint:SetPoint("TOPLEFT", x, -278)
+  hint:SetPoint("TOPLEFT", x, ry - 50)
   local forget = S.Button(page, "Forget all spots", 124, "Forget all spots",
     "Wipes every saved spot, for all your characters. Asks first.")
-  forget:SetPoint("TOPLEFT", x, -320)
+  forget:SetPoint("TOPLEFT", x, ry - 92)
   forget:SetScript("OnClick", ShowForgetConfirm)
   page.forgetButton = forget
   local syncBtn = S.Button(page, "Import / Export", 120, "Import / Export",
@@ -262,9 +285,12 @@ local function BuildSettingsPage(page)
   page.shareCheck = S.Check(page, "Share new spots with guild & party", nil,
     function(on) ns.Set("shareSpots", on) end,
     "Quietly exchanges newly discovered spot locations with guildmates and party members who also use Gather Labels. Off by default.")
-  page.shareCheck:SetPoint("TOPLEFT", x, -346)
+  page.shareCheck:SetPoint("TOPLEFT", x, ry - 118)
+  page.syncStats = S.Help(page, "", RW)
+  page.syncStats:SetPoint("TOPLEFT", x + 26, ry - 140)
 
-  S.Header(page, "Session tracker", x, -376, RW)
+  local ty = ry - 160
+  S.Header(page, "Session tracker", x, ty, RW)
   page.compactCheck = S.Check(page, "Compact 1-line bar", nil,
     function(on) ns.Set("trackerCompact", on) end,
     "Shrinks the session tracker to a single line showing hourly rate and gold/h. Hover for per-zone stats.")
@@ -277,7 +303,7 @@ local function BuildSettingsPage(page)
   page.chatLootCheck = S.Check(page, "Print loot value in chat", nil,
     function(on) ns.Set("chatLootValue", on) end,
     "Prints the total Auction House / vendor value of gathered loot and your running session total in chat after each node.")
-  S.Stack({ page.compactCheck, page.autoPauseCheck, page.resetLogoutCheck, page.chatLootCheck }, x, -396)
+  S.Stack({ page.compactCheck, page.autoPauseCheck, page.resetLogoutCheck, page.chatLootCheck }, x, ty - 20)
 end
 
 -- 1.9.0: the close-up glow (Glow.lua).
@@ -350,17 +376,8 @@ local function BuildGlowPage(page)
       ns.GlowPreview(page.previewKind)
     end)
     b.key = key
-    -- 1px gold edge, shown on the chosen style
-    b.edge = {}
-    for e = 1, 4 do
-      local t = b:CreateTexture(nil, "OVERLAY")
-      t:SetColorTexture(S.GOLD[1], S.GOLD[2], S.GOLD[3], 1)
-      b.edge[e] = t
-    end
-    b.edge[1]:SetPoint("TOPLEFT"); b.edge[1]:SetPoint("TOPRIGHT"); b.edge[1]:SetHeight(1)
-    b.edge[2]:SetPoint("BOTTOMLEFT"); b.edge[2]:SetPoint("BOTTOMRIGHT"); b.edge[2]:SetHeight(1)
-    b.edge[3]:SetPoint("TOPLEFT"); b.edge[3]:SetPoint("BOTTOMLEFT"); b.edge[3]:SetWidth(1)
-    b.edge[4]:SetPoint("TOPRIGHT"); b.edge[4]:SetPoint("BOTTOMRIGHT"); b.edge[4]:SetWidth(1)
+    -- 1px gold edge, shown on the chosen style (reuses S.Trim).
+    b.edge = S.Trim(b, 1, "OVERLAY", S.GOLD)
     b:HookScript("OnEnter", function(self) self:SetAlpha(1) end)
     b:HookScript("OnLeave", function(self) self:SetAlpha(self.chosen and 1 or 0.7) end)
     page.styles[i] = b
@@ -413,11 +430,14 @@ local function BuildListPage(page, def)
   page.searchQuery = ""
   page.search = S.SearchInput(page, 210, "Filter nodes...", function(text)
     page.searchQuery = text or ""
+    local counts = ns.CountSpots()
     for _, key in ipairs(cats) do
       local list = frame.lists[key]
-      if list then list.offset = 0 end
+      if list then
+        list.offset = 0
+        if list:IsVisible() then list:Refresh(counts) end
+      end
     end
-    ns.OnSettingsChanged()
   end)
   page.search:SetPoint("TOPLEFT", 6, -2)
 
@@ -582,11 +602,16 @@ end
 
 local selectedZoneMapID
 local sortedZoneIDs
+local zoneNameCache = {}
 
 local function ZoneDisplayName(mapID)
   if not mapID then return "Unknown zone" end
+  local cached = zoneNameCache[mapID]
+  if cached then return cached end
   local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
-  return (info and info.name and info.name ~= "" and info.name) or ("Zone " .. mapID)
+  local name = (info and ns.Readable(info.name) and info.name ~= "" and info.name) or ("Zone " .. mapID)
+  zoneNameCache[mapID] = name
+  return name
 end
 
 local function GetSortedZoneIDs()
@@ -619,12 +644,7 @@ local function ZoneScrollList(parent, x, y, width, rows)
     local row = CreateFrame("Frame", nil, box)
     row:SetSize(width - 12, 22)
     row:SetPoint("TOPLEFT", 6, -5 - (i - 1) * rowH)
-    if i % 2 == 0 then
-      local stripe = box:CreateTexture(nil, "BACKGROUND", nil, 1)
-      stripe:SetPoint("TOPLEFT", 4, -4 - (i - 1) * rowH)
-      stripe:SetPoint("BOTTOMRIGHT", box, "TOPRIGHT", -4, -4 - i * rowH)
-      stripe:SetColorTexture(1, 1, 1, 0.03)
-    end
+    AddRowStripe(box, i, rowH)
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(18, 18)
     row.icon:SetPoint("LEFT", 2, 0)
@@ -713,7 +733,7 @@ local function BuildZonePage(page)
   local function StepZone(dir)
     local ids = GetSortedZoneIDs()
     if #ids == 0 then return end
-    local curMap = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+    local curMap = ns.ZoneMap and ns.ZoneMap()
     local active = selectedZoneMapID or curMap
     local idx = 1
     for i, id in ipairs(ids) do
@@ -728,11 +748,11 @@ local function BuildZonePage(page)
 
   page.zoneQuery = ""
   page.search = S.SearchInput(page, 210, "Search zone or node...", function(text)
-    page.zoneQuery = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    page.zoneQuery = ns.Trim(text):lower()
     page.herbsBox.offset, page.oresBox.offset, page.fishBox.offset = 0, 0, 0
     page:Refresh()
   end, function(text)
-    local q = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    local q = ns.Trim(text):lower()
     if q == "" then return end
     for _, id in ipairs(GetSortedZoneIDs()) do
       if ZoneDisplayName(id):lower():find(q, 1, true) then
@@ -778,7 +798,7 @@ local function BuildZonePage(page)
   page.fishBox = ZoneScrollList(page, RX, -74, W, 19)
 
   function page:Refresh()
-    local curMap = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+    local curMap = ns.ZoneMap and ns.ZoneMap()
     local activeMapID = selectedZoneMapID or curMap
     local title = ZoneDisplayName(activeMapID)
     if activeMapID and activeMapID == curMap and not selectedZoneMapID then
@@ -805,11 +825,9 @@ local function BuildZonePage(page)
     if z and z.fish then
       for i = 1, #z.fish do
         local f = z.fish[i]
-        local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(f[2]))
-          or (GetItemIcon and GetItemIcon(f[2]))
+        local icon = (ns.GetItemIcon and ns.GetItemIcon(f[2]))
           or "Interface\\Icons\\INV_Misc_Fish_02"
-        local fname = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(f[2]))
-          or (GetItemInfo and GetItemInfo(f[2]))
+        local fname = (ns.GetItemName and ns.GetItemName(f[2]))
           or f[1]
         if not q or q == "" or fname:lower():find(q, 1, true) then
           page.fishBox:AddItem(icon, fname, 1)
@@ -966,9 +984,7 @@ local function Build()
   })
 end
 
-function ns.OnSettingsChanged()
-  if not frame or not frame:IsShown() then return end
-  local db, page = ns.db, frame.page
+local function RefreshSettingsPage(db, page)
   page.enabledCheck:SetChecked(db.enabled)
   page.labelsCheck:SetChecked(db.labels)
   page.shortCheck:SetChecked(db.shortNames)
@@ -1006,7 +1022,7 @@ function ns.OnSettingsChanged()
   page.detail:Sync(db.scanDetail)
   page.range:Sync(db.shineRange)
   page.animCheck:SetChecked(db.shineAnim)
-  local counts, total, here = ns.CountSpots()
+  local _, total, here = ns.CountSpots()
   page.stats:SetText(string.format("All spots: |cffffffff%d|r\nOn this continent: |cffffffff%d|r", total, here))
   if page.shareCheck then
     page.shareCheck:SetChecked(db.shareSpots and true or false)
@@ -1017,6 +1033,152 @@ function ns.OnSettingsChanged()
         or "Use /glabels export or /glabels import anytime.")
     end
   end
+end
+
+local function RefreshGlowPage(db, g)
+  g.glowCheck:SetChecked(db.glow)
+  g.animCheck:SetChecked(db.glowAnim)
+  g.flashCheck:SetChecked(db.glowFlash)
+  g.sparklesCheck:SetChecked(db.glowSparkles ~= false)
+  g.fireCheck:SetChecked(db.glowFire ~= false)
+  g.powerCheck:SetChecked(db.glowPowerUp ~= false)
+  g.nameCheck:SetChecked(db.glowName)
+  g.skillCheck:SetChecked(db.glowSkill ~= false)
+  g.valueCheck:SetChecked(db.showValue ~= false)
+  g.iconCheck:SetChecked(db.glowHideIcon)
+  g.mineCheck:SetChecked(db.glowOnlyMine)
+  g.combatCheck:SetChecked(db.glowCombat)
+  g.instanceCheck:SetChecked(db.glowInstance)
+  for _, check in ipairs(g.kinds) do
+    check:SetChecked(db.glowKinds[check.key] ~= false)
+    check:SetAlpha(db.glow and 1 or 0.5)
+  end
+  for _, b in ipairs(g.styles) do
+    local on = b.key == db.glowStyle
+    if on then b:LockHighlight() else b:UnlockHighlight() end
+    b.chosen = on
+    b:SetAlpha(on and 1 or 0.7)
+    for e = 1, 4 do b.edge[e]:SetShown(on) end
+    if on then g.chosen:SetText("Chosen: |cffffd100" .. (b:GetText() or "") .. "|r") end
+    local text = b.GetFontString and b:GetFontString()
+    if text then
+      if on then text:SetTextColor(1, 0.82, 0) else text:SetTextColor(0.85, 0.85, 0.85) end
+    end
+  end
+  g.size:Sync(db.glowSize)
+  g.height:Sync(db.glowHeight)
+  g.bright:Sync(db.glowBright)
+  g.reach:Sync(db.glowRange)
+  local blocked = ns.GlowBlockedBy()
+  if not ns.GlowAvailable() then
+    g.note:SetText("This version of the game can't pick the object in front of you, so there's no close-up glow here.")
+  elseif blocked then
+    g.note:SetText("|cffff8040" .. blocked .. " is on, so Gather Labels leaves the glow to it.|r")
+  else
+    g.note:SetText("While the glow is on, the game's own settings for clicking objects near you are switched on. They're put back when it's off, and when you log out.")
+  end
+end
+
+local function RefreshMapPage(db, m)
+  m.enabledCheck:SetChecked(db.mapEnabled)
+  m.labelsCheck:SetChecked(db.mapLabels)
+  m.ringsCheck:SetChecked(db.mapRings)
+  m.routeCheck:SetChecked(db.mapRoute)
+  m.routeAlwaysCheck:SetChecked(db.mapRouteAlways)
+  m.routeNumbersCheck:SetChecked(db.mapRouteNumbers)
+  local pinAlpha = db.mapEnabled and 1 or 0.45
+  m.labelsCheck:SetAlpha(pinAlpha)
+  m.ringsCheck:SetAlpha(pinAlpha)
+  m.iconSize:SetAlpha(pinAlpha)
+  m.iconAlpha:SetAlpha(pinAlpha)
+  local routeOn = db.routeEnabled ~= false
+  local routeAlpha = (routeOn and db.mapRoute) and 1 or 0.45
+  m.routeCheck:SetAlpha(routeOn and 1 or 0.45)
+  m.routeAlwaysCheck:SetAlpha(routeAlpha)
+  m.routeNumbersCheck:SetAlpha(routeAlpha)
+  m.routeWidth:SetAlpha(routeAlpha)
+  m.routeAlpha:SetAlpha(routeAlpha)
+  m.routeEnabledCheck:SetChecked(routeOn)
+  m.routePerZoneCheck:SetChecked(db.routePerZone ~= false)
+  m.routeByValueCheck:SetChecked(db.routeByValue and true or false)
+  m.routeSkipCavesCheck:SetChecked(db.routeSkipCaves and true or false)
+  m.routeAutoAdvanceCheck:SetChecked(db.routeAutoAdvance ~= false)
+  m.routeMapPinCheck:SetChecked(db.routeMapPin ~= false)
+  m.routeAutoRecalcCheck:SetChecked(db.routeAutoRecalc ~= false)
+  local routeOptAlpha = routeOn and 1 or 0.45
+  m.routePerZoneCheck:SetAlpha(routeOptAlpha)
+  m.routeByValueCheck:SetAlpha(routeOptAlpha)
+  m.routeSkipCavesCheck:SetAlpha(routeOptAlpha)
+  m.routeAutoAdvanceCheck:SetAlpha(routeOptAlpha)
+  m.routeMapPinCheck:SetAlpha(routeOptAlpha)
+  m.routeAutoRecalcCheck:SetAlpha(routeOptAlpha)
+  m.routeRecalcSlider:Sync(db.routeRecalcCount or 5)
+  m.routeRecalcSlider:SetAlpha((routeOn and db.routeAutoRecalc ~= false) and 1 or 0.45)
+  m.routeArriveSlider:Sync(db.routeArriveRadius or 25)
+  m.routeArriveSlider:SetAlpha(routeOptAlpha)
+  m.iconSize:Sync(db.mapIconSize)
+  m.iconAlpha:Sync(db.mapAlpha)
+  m.routeWidth:Sync(db.mapRouteWidth)
+  m.routeAlpha:Sync(db.mapRouteAlpha)
+  local tracked, routeStops = 0, 0
+  if ns.MapZoneStats then tracked, routeStops = ns.MapZoneStats() end
+  m.stats:SetText(string.format("Tracked spots in this zone: |cffffffff%d|r\nActive route: |cffffffff%s|r",
+    tracked, (not routeOn) and "disabled" or (routeStops > 0 and (routeStops .. " stops") or "off")))
+end
+
+local function RefreshHudPage(db, h)
+  local seamless = db.hudSeamless and true or false
+  h.hudCheck:SetChecked(db.hudEnabled and true or false)
+  h.hudSeamlessCheck:SetChecked(seamless)
+  h.hudLabelsCheck:SetChecked(db.hudLabels ~= false)
+  h.hudRouteCheck:SetChecked(db.hudRoute ~= false)
+  h.hudCompassCheck:SetChecked(db.hudCompass ~= false)
+  h.hudCombatCheck:SetChecked(db.hudCombat ~= false)
+  local hudAlpha = db.hudEnabled and 1 or 0.45
+  local nonSeamlessAlpha = (db.hudEnabled and not seamless) and 1 or 0.45
+  h.hudSeamlessCheck:SetAlpha(hudAlpha)
+  h.hudLabelsCheck:SetAlpha(hudAlpha)
+  h.hudRouteCheck:SetAlpha(hudAlpha)
+  h.hudCompassCheck:SetAlpha(nonSeamlessAlpha)
+  h.hudCombatCheck:SetAlpha(hudAlpha)
+  h.sizeSlider:Sync(db.hudSize or 260)
+  h.rangeSlider:Sync(db.hudRange or 160)
+  h.alphaSlider:Sync(db.hudAlpha or 75)
+  h.sizeSlider:SetAlpha(hudAlpha)
+  h.rangeSlider:SetAlpha(hudAlpha)
+  h.alphaSlider:SetAlpha(hudAlpha)
+  if h.hudNote then
+    if seamless then
+      h.hudNote:SetText("Seamless mode: no rings, compass or centre arrow, only the node icons and your route floating over the world.")
+    else
+      h.hudNote:SetText("Shows your saved spots, the dots Gather Labels reads off the minimap (WoW Forever, yellow) and your farming route. Your minimap stays exactly where it is.")
+    end
+  end
+end
+
+-- Per-tab lazy refresh: updates ONLY the active tab plus shared footer and routeButton.
+function ns.OnSettingsChanged()
+  if not frame or not frame:IsShown() then return end
+  local db = ns.db
+  local tab = frame.tab or 1
+  local def = TABS[tab]
+  if tab == 1 then
+    RefreshSettingsPage(db, frame.page)
+  elseif def and def.zone then
+    if frame.zonePage then frame.zonePage:Refresh() end
+  elseif def and def.glow then
+    if frame.glowPage then RefreshGlowPage(db, frame.glowPage) end
+  elseif def and def.map then
+    if frame.mapPage then RefreshMapPage(db, frame.mapPage) end
+  elseif def and def.hud then
+    if frame.hudPage then RefreshHudPage(db, frame.hudPage) end
+  elseif def then
+    local counts = ns.CountSpots()
+    for col = 1, 2 do
+      local list = frame.lists[def[col]]
+      if list then list:Refresh(counts) end
+    end
+  end
   if frame.footer then
     if C_GamePad and C_GamePad.IsEnabled and C_GamePad.IsEnabled() then
       frame.footer:SetText("v" .. S.Version() .. "  \194\183  LB/RB Tabs  \194\183  B Close")
@@ -1024,136 +1186,9 @@ function ns.OnSettingsChanged()
       frame.footer:SetText("Version " .. S.Version() .. "  \194\183  by SlimyTaco")
     end
   end
-  if frame.tab and frame.tab > 1 then
-    for _, list in pairs(frame.lists) do
-      if list:IsVisible() then list:Refresh(counts) end
-    end
-    if frame.zonePage and frame.zonePage:IsVisible() then frame.zonePage:Refresh() end
-  end
   local routeEnabled = db.routeEnabled ~= false
   frame.routeButton:SetShown(routeEnabled)
   frame.routeButton:SetText(ns.RouteActive() and "Stop farming route" or "Start farming route")
-  local g = frame.glowPage
-  if g then
-    g.glowCheck:SetChecked(db.glow)
-    g.animCheck:SetChecked(db.glowAnim)
-    g.flashCheck:SetChecked(db.glowFlash)
-    g.sparklesCheck:SetChecked(db.glowSparkles ~= false)
-    g.fireCheck:SetChecked(db.glowFire ~= false)
-    g.powerCheck:SetChecked(db.glowPowerUp ~= false)
-    g.nameCheck:SetChecked(db.glowName)
-    g.skillCheck:SetChecked(db.glowSkill ~= false)
-    g.valueCheck:SetChecked(db.showValue ~= false)
-    g.iconCheck:SetChecked(db.glowHideIcon)
-    g.mineCheck:SetChecked(db.glowOnlyMine)
-    g.combatCheck:SetChecked(db.glowCombat)
-    g.instanceCheck:SetChecked(db.glowInstance)
-    for _, check in ipairs(g.kinds) do
-      check:SetChecked(db.glowKinds[check.key] ~= false)
-      check:SetAlpha(db.glow and 1 or 0.5)
-    end
-    for _, b in ipairs(g.styles) do
-      local on = b.key == db.glowStyle
-      if on then b:LockHighlight() else b:UnlockHighlight() end
-      b.chosen = on
-      b:SetAlpha(on and 1 or 0.7)
-      for e = 1, 4 do b.edge[e]:SetShown(on) end
-      if on then g.chosen:SetText("Chosen: |cffffd100" .. (b:GetText() or "") .. "|r") end
-      local text = b.GetFontString and b:GetFontString()
-      if text then
-        if on then text:SetTextColor(1, 0.82, 0) else text:SetTextColor(0.85, 0.85, 0.85) end
-      end
-    end
-    g.size:Sync(db.glowSize)
-    g.height:Sync(db.glowHeight)
-    g.bright:Sync(db.glowBright)
-    g.reach:Sync(db.glowRange)
-    local blocked = ns.GlowBlockedBy()
-    if not ns.GlowAvailable() then
-      g.note:SetText("This version of the game can't pick the object in front of you, so there's no close-up glow here.")
-    elseif blocked then
-      g.note:SetText("|cffff8040" .. blocked .. " is on, so Gather Labels leaves the glow to it.|r")
-    else
-      g.note:SetText("While the glow is on, the game's own settings for clicking objects near you are switched on. They're put back when it's off, and when you log out.")
-    end
-  end
-  local m = frame.mapPage
-  if m then
-    m.enabledCheck:SetChecked(db.mapEnabled)
-    m.labelsCheck:SetChecked(db.mapLabels)
-    m.ringsCheck:SetChecked(db.mapRings)
-    m.routeCheck:SetChecked(db.mapRoute)
-    m.routeAlwaysCheck:SetChecked(db.mapRouteAlways)
-    m.routeNumbersCheck:SetChecked(db.mapRouteNumbers)
-    local pinAlpha = db.mapEnabled and 1 or 0.45
-    m.labelsCheck:SetAlpha(pinAlpha)
-    m.ringsCheck:SetAlpha(pinAlpha)
-    m.iconSize:SetAlpha(pinAlpha)
-    m.iconAlpha:SetAlpha(pinAlpha)
-    local routeOn = db.routeEnabled ~= false
-    local routeAlpha = (routeOn and db.mapRoute) and 1 or 0.45
-    m.routeCheck:SetAlpha(routeOn and 1 or 0.45)
-    m.routeAlwaysCheck:SetAlpha(routeAlpha)
-    m.routeNumbersCheck:SetAlpha(routeAlpha)
-    m.routeWidth:SetAlpha(routeAlpha)
-    m.routeAlpha:SetAlpha(routeAlpha)
-    m.routeEnabledCheck:SetChecked(routeOn)
-    m.routePerZoneCheck:SetChecked(db.routePerZone ~= false)
-    m.routeByValueCheck:SetChecked(db.routeByValue and true or false)
-    m.routeSkipCavesCheck:SetChecked(db.routeSkipCaves and true or false)
-    m.routeAutoAdvanceCheck:SetChecked(db.routeAutoAdvance ~= false)
-    m.routeMapPinCheck:SetChecked(db.routeMapPin ~= false)
-    m.routeAutoRecalcCheck:SetChecked(db.routeAutoRecalc ~= false)
-    local routeOptAlpha = routeOn and 1 or 0.45
-    m.routePerZoneCheck:SetAlpha(routeOptAlpha)
-    m.routeByValueCheck:SetAlpha(routeOptAlpha)
-    m.routeSkipCavesCheck:SetAlpha(routeOptAlpha)
-    m.routeAutoAdvanceCheck:SetAlpha(routeOptAlpha)
-    m.routeMapPinCheck:SetAlpha(routeOptAlpha)
-    m.routeAutoRecalcCheck:SetAlpha(routeOptAlpha)
-    m.routeRecalcSlider:Sync(db.routeRecalcCount or 5)
-    m.routeRecalcSlider:SetAlpha((routeOn and db.routeAutoRecalc ~= false) and 1 or 0.45)
-    m.routeArriveSlider:Sync(db.routeArriveRadius or 25)
-    m.routeArriveSlider:SetAlpha(routeOptAlpha)
-    m.iconSize:Sync(db.mapIconSize)
-    m.iconAlpha:Sync(db.mapAlpha)
-    m.routeWidth:Sync(db.mapRouteWidth)
-    m.routeAlpha:Sync(db.mapRouteAlpha)
-    local tracked, routeStops = 0, 0
-    if ns.MapZoneStats then tracked, routeStops = ns.MapZoneStats() end
-    m.stats:SetText(string.format("Tracked spots in this zone: |cffffffff%d|r\nActive route: |cffffffff%s|r",
-      tracked, (not routeOn) and "disabled" or (routeStops > 0 and (routeStops .. " stops") or "off")))
-  end
-  local h = frame.hudPage
-  if h then
-    local seamless = db.hudSeamless and true or false
-    h.hudCheck:SetChecked(db.hudEnabled and true or false)
-    h.hudSeamlessCheck:SetChecked(seamless)
-    h.hudLabelsCheck:SetChecked(db.hudLabels ~= false)
-    h.hudRouteCheck:SetChecked(db.hudRoute ~= false)
-    h.hudCompassCheck:SetChecked(db.hudCompass ~= false)
-    h.hudCombatCheck:SetChecked(db.hudCombat ~= false)
-    local hudAlpha = db.hudEnabled and 1 or 0.45
-    local nonSeamlessAlpha = (db.hudEnabled and not seamless) and 1 or 0.45
-    h.hudSeamlessCheck:SetAlpha(hudAlpha)
-    h.hudLabelsCheck:SetAlpha(hudAlpha)
-    h.hudRouteCheck:SetAlpha(hudAlpha)
-    h.hudCompassCheck:SetAlpha(nonSeamlessAlpha)
-    h.hudCombatCheck:SetAlpha(hudAlpha)
-    h.sizeSlider:Sync(db.hudSize or 260)
-    h.rangeSlider:Sync(db.hudRange or 160)
-    h.alphaSlider:Sync(db.hudAlpha or 75)
-    h.sizeSlider:SetAlpha(hudAlpha)
-    h.rangeSlider:SetAlpha(hudAlpha)
-    h.alphaSlider:SetAlpha(hudAlpha)
-    if h.hudNote then
-      if seamless then
-        h.hudNote:SetText("Seamless mode: no rings, compass or centre arrow, only the node icons and your route floating over the world.")
-      else
-        h.hudNote:SetText("Shows your saved spots, the dots Gather Labels reads off the minimap (WoW Forever, yellow) and your farming route. Your minimap stays exactly where it is.")
-      end
-    end
-  end
 end
 
 function ns.ToggleSettings()
