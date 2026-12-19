@@ -28,7 +28,7 @@ end
 ---------------------------------------------------------------------------
 
 local arrow = CreateFrame("Frame", "GatherLabelsArrow", UIParent)
-arrow:SetSize(140, 110)
+arrow:SetSize(184, 134)
 arrow:SetFrameStrata("HIGH")
 arrow:SetMovable(true)
 arrow:SetClampedToScreen(true)
@@ -41,14 +41,83 @@ arrow.pointer:SetTexture("Interface\\Minimap\\MinimapArrow")
 arrow.pointer:SetSize(56, 56)
 arrow.pointer:SetPoint("TOP", 0, 0)
 
+arrow.name = arrow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+arrow.name:SetWidth(156)
+arrow.name:SetWordWrap(false)
+arrow.name:SetJustifyH("CENTER")
+arrow.name:SetPoint("TOP", arrow.pointer, "BOTTOM", 8, -2)
+
 arrow.icon = arrow:CreateTexture(nil, "ARTWORK")
 arrow.icon:SetSize(16, 16)
 arrow.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-arrow.name = arrow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-arrow.name:SetPoint("TOP", arrow.pointer, "BOTTOM", 9, -2)
 arrow.icon:SetPoint("RIGHT", arrow.name, "LEFT", -4, 0)
+
 arrow.info = arrow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-arrow.info:SetPoint("TOP", arrow.name, "BOTTOM", -9, -2)
+arrow.info:SetWidth(176)
+arrow.info:SetWordWrap(false)
+arrow.info:SetJustifyH("CENTER")
+arrow.info:SetPoint("TOP", arrow.pointer, "BOTTOM", 0, -18)
+
+-- Subtle hover action bar (hidden until hovering the arrow or bar).
+local controls = CreateFrame("Frame", nil, arrow)
+controls:SetSize(172, 20)
+controls:SetPoint("TOP", arrow.info, "BOTTOM", 0, -4)
+controls:EnableMouse(true)
+controls:Hide()
+arrow.controls = controls
+
+local function ArrowLeaveCheck()
+  if not arrow:IsMouseOver() and not controls:IsMouseOver() then
+    controls:Hide()
+  end
+  if GameTooltip then GameTooltip:Hide() end
+end
+
+local function MakeArrowBtn(label, width, onClick, tipTitle, tipText)
+  local b = ns.Skin.Button(controls, label, width, tipTitle, tipText)
+  b:SetHeight(18)
+  b:SetScript("OnClick", onClick)
+  b:HookScript("OnEnter", function() controls:Show() end)
+  b:HookScript("OnLeave", ArrowLeaveCheck)
+  return b
+end
+
+arrow.skipBtn = MakeArrowBtn("Skip", 38, function() ns.SkipRouteStop() end, "Skip stop", "Advance to the next stop on the route.")
+arrow.revBtn = MakeArrowBtn("Rev", 36, function() ns.ReverseRoute() end, "Reverse loop", "Reverse the route direction.")
+arrow.lockBtn = MakeArrowBtn("Lock", 44, function()
+  if ns.db then ns.Set("arrowLocked", not ns.db.arrowLocked) end
+end, "Lock arrow", "Prevent accidentally dragging the route arrow.")
+arrow.stopBtn = MakeArrowBtn("Stop", 40, function()
+  if route then ns.StopRoute() else ns.ClearTarget() end
+end, "Stop / Hide", "Stop the active route or hide the arrow.")
+
+local function LayoutArrowControls()
+  local hasRoute = route ~= nil
+  arrow.skipBtn:SetShown(hasRoute)
+  arrow.revBtn:SetShown(hasRoute)
+  arrow.stopBtn:SetText(hasRoute and "Stop" or "Hide")
+  arrow.lockBtn:SetText((ns.db and ns.db.arrowLocked) and "Unlock" or "Lock")
+  arrow.skipBtn:ClearAllPoints()
+  arrow.revBtn:ClearAllPoints()
+  arrow.lockBtn:ClearAllPoints()
+  arrow.stopBtn:ClearAllPoints()
+  if hasRoute then
+    arrow.skipBtn:SetPoint("LEFT", controls, "LEFT", 4, 0)
+    arrow.revBtn:SetPoint("LEFT", arrow.skipBtn, "RIGHT", 4, 0)
+    arrow.lockBtn:SetPoint("LEFT", arrow.revBtn, "RIGHT", 4, 0)
+    arrow.stopBtn:SetPoint("LEFT", arrow.lockBtn, "RIGHT", 4, 0)
+  else
+    arrow.lockBtn:SetPoint("RIGHT", controls, "CENTER", -2, 0)
+    arrow.stopBtn:SetPoint("LEFT", controls, "CENTER", 2, 0)
+  end
+end
+
+function ns.RefreshRouteArrow()
+  LayoutArrowControls()
+end
+
+controls:SetScript("OnEnter", function() controls:Show() end)
+controls:SetScript("OnLeave", ArrowLeaveCheck)
 
 local function PlaceArrow()
   arrow:ClearAllPoints()
@@ -60,7 +129,10 @@ local function PlaceArrow()
   end
 end
 
-arrow:SetScript("OnDragStart", arrow.StartMoving)
+arrow:SetScript("OnDragStart", function(self)
+  if ns.db and ns.db.arrowLocked then return end
+  self:StartMoving()
+end)
 arrow:SetScript("OnDragStop", function(self)
   self:StopMovingOrSizing()
   local point, _, _, x, y = self:GetPoint(1)
@@ -78,21 +150,32 @@ arrow:SetScript("OnMouseUp", function(_, button)
   end
 end)
 arrow:SetScript("OnEnter", function(self)
+  LayoutArrowControls()
+  controls:Show()
+  local locked = ns.db and ns.db.arrowLocked
   local lines = {
     { "Right-click", route and "Stop the farming route" or "Hide the arrow" },
-    { "Drag", "Move the arrow" },
+    { "Drag", locked and "Locked (unlock below or /glabels lock)" or "Move the arrow" },
   }
   if route then
     lines[#lines + 1] = { "Shift-click", "Skip to next stop" }
     lines[#lines + 1] = { "Ctrl-click", "Reverse loop direction" }
   end
+  if GetBindingKey then
+    local kRoute = GetBindingKey("GATHERLABELS_ROUTE")
+    local kSkip = GetBindingKey("GATHERLABELS_SKIP")
+    if kRoute then lines[#lines + 1] = { kRoute, "Toggle farming route" } end
+    if kSkip then lines[#lines + 1] = { kSkip, "Skip to next stop" } end
+  end
   ns.Skin.ClickTip(self, "Gather Labels", lines, "ANCHOR_BOTTOM")
 end)
-arrow:SetScript("OnLeave", function() GameTooltip:Hide() end)
+arrow:SetScript("OnLeave", ArrowLeaveCheck)
 
 local function WantsRoutePin(t)
   return t and t.isRoute and (not ns.db or ns.db.routeMapPin ~= false) and true or false
 end
+
+local function SyncDriver() end -- forward declaration
 
 function ns.SetTarget(x, y, name, cave, isRoute, mapID)
   local continent = ns.PlayerWorldPos()
@@ -112,17 +195,24 @@ function ns.SetTarget(x, y, name, cave, isRoute, mapID)
   arrow.info:SetText("")
   arrow.lastText = nil
   arrow.textAt = nil
+  arrow._alpha = nil
+  arrow._rot = nil
   wait = 0
+  LayoutArrowControls()
   arrow:Show()
+  SyncDriver()
   if ns.MarkInWorld then
     ns.MarkInWorld(continent, x, y, true, WantsRoutePin(target), target.mapID)
   end
+  if ns.ShineChanged then ns.ShineChanged() end
 end
 
 function ns.ClearTarget()
   target = nil
   arrow:Hide()
+  SyncDriver()
   if ns.UnmarkInWorld then ns.UnmarkInWorld() end
+  if ns.ShineChanged then ns.ShineChanged() end
 end
 
 function ns.TargetName()
@@ -143,31 +233,12 @@ local function Dist(a, b)
   return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
 end
 
--- The zone you're in (not a cave or building inside it).
-local function ZoneMap()
-  local mapID = C_Map.GetBestMapForUnit("player")
-  local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
-  while mapID and C_Map.GetMapInfo do
-    local info = C_Map.GetMapInfo(mapID)
-    if not info or info.mapType <= zoneType or not info.parentMapID or info.parentMapID == 0 then break end
-    mapID = info.parentMapID
-  end
-  return mapID
-end
-ns.ZoneMap = ZoneMap
+-- Zone helpers delegate to shared memoized Core.lua functions.
+local ZoneMap = ns.ZoneMap
+local ZoneForMap = ns.ZoneForMap
 
 local spotZoneCache = setmetatable({}, { __mode = "k" })
 local COAST_OFFSETS = { { 0.008, 0 }, { -0.008, 0 }, { 0, 0.008 }, { 0, -0.008 } }
-
-local function ZoneForMap(mapID)
-  local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
-  while mapID and C_Map and C_Map.GetMapInfo do
-    local info = C_Map.GetMapInfo(mapID)
-    if not info or info.mapType <= zoneType or not info.parentMapID or info.parentMapID == 0 then break end
-    mapID = info.parentMapID
-  end
-  return mapID
-end
 
 -- Resolve which zone map actually owns (continent, x, y) using the parent continent map's
 -- zone hitboxes so spots in neighboring zones don't leak into a zone's rectangular bounds.
@@ -178,25 +249,22 @@ local function ResolveSpotZone(continent, x, y, parentMapID, spot)
     if cached ~= nil then return cached ~= false and cached or nil end
   end
   local resolved = false
-  if parentMapID and C_Map and C_Map.GetMapPosFromWorldPos and C_Map.GetMapInfoAtPosition and CreateVector2D then
-    local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(x, y), parentMapID)
-    if ok and pos and pos.GetXY then
-      local px, py = pos:GetXY()
-      if px and py and px >= 0 and px <= 1 and py >= 0 and py <= 1 then
-        local okHit, hit = pcall(C_Map.GetMapInfoAtPosition, parentMapID, px, py)
-        if okHit and hit and hit.mapID and hit.mapID ~= parentMapID then
-          resolved = ZoneForMap(hit.mapID) or hit.mapID
-        else
-          -- Coastal water right off a shoreline can sit just outside the land polygon:
-          -- probe tiny offsets on the continent map to find the owning coastline zone.
-          for i = 1, #COAST_OFFSETS do
-            local ox, oy = px + COAST_OFFSETS[i][1], py + COAST_OFFSETS[i][2]
-            if ox >= 0 and ox <= 1 and oy >= 0 and oy <= 1 then
-              local okO, h = pcall(C_Map.GetMapInfoAtPosition, parentMapID, ox, oy)
-              if okO and h and h.mapID and h.mapID ~= parentMapID then
-                resolved = ZoneForMap(h.mapID) or h.mapID
-                break
-              end
+  if parentMapID and C_Map and C_Map.GetMapInfoAtPosition and ns.WorldToMap then
+    local px, py = ns.WorldToMap(continent, x, y, parentMapID)
+    if px and py then
+      local okHit, hit = pcall(C_Map.GetMapInfoAtPosition, parentMapID, px, py)
+      if okHit and hit and hit.mapID and hit.mapID ~= parentMapID then
+        resolved = ZoneForMap(hit.mapID) or hit.mapID
+      else
+        -- Coastal water right off a shoreline can sit just outside the land polygon:
+        -- probe tiny offsets on the continent map to find the owning coastline zone.
+        for i = 1, #COAST_OFFSETS do
+          local ox, oy = px + COAST_OFFSETS[i][1], py + COAST_OFFSETS[i][2]
+          if ox >= 0 and ox <= 1 and oy >= 0 and oy <= 1 then
+            local okO, h = pcall(C_Map.GetMapInfoAtPosition, parentMapID, ox, oy)
+            if okO and h and h.mapID and h.mapID ~= parentMapID then
+              resolved = ZoneForMap(h.mapID) or h.mapID
+              break
             end
           end
         end
@@ -207,12 +275,22 @@ local function ResolveSpotZone(continent, x, y, parentMapID, spot)
   return resolved ~= false and resolved or nil
 end
 
+local function InZoneFast(continent, mapID, zoneID, parentMapID, x, y, spot, strict)
+  if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D and mapID) then return true end
+  local mx = ns.WorldToMap(continent, x, y, mapID)
+  if not mx then return false end
+  if not strict then return true end
+  local owner = ResolveSpotZone(continent, x, y, parentMapID, spot)
+  if owner then
+    return owner == zoneID or owner == mapID
+  end
+  return true
+end
+
 local function InZone(continent, mapID, x, y, spot, strict)
   if not (C_Map and C_Map.GetMapPosFromWorldPos and CreateVector2D and mapID) then return true end
-  local ok, _, pos = pcall(C_Map.GetMapPosFromWorldPos, continent, CreateVector2D(x, y), mapID)
-  if not ok or not pos then return false end
-  local mx, my = pos:GetXY()
-  if not (mx and my and mx >= 0 and mx <= 1 and my >= 0 and my <= 1) then return false end
+  local mx = ns.WorldToMap(continent, x, y, mapID)
+  if not mx then return false end
   if not strict then return true end
   local zoneID = ZoneForMap(mapID) or mapID
   local info = C_Map.GetMapInfo and C_Map.GetMapInfo(zoneID)
@@ -226,39 +304,8 @@ local function InZone(continent, mapID, x, y, spot, strict)
 end
 ns.SpotInZone = InZone
 
--- Lightweight price lookup fallback when shared ns.NodePrice isn't loaded yet.
-local function FallbackNodePrice(name)
-  local node = ns.NODES and ns.NODES[name]
-  local id = node and node.item
-  if not id or id <= 0 then return 0 end
-  local gw = _G.Goldwright
-  if gw and gw.ItemData and gw.pack ~= nil then
-    local ok, data = pcall(gw.ItemData, id)
-    if ok and type(data) == "table" then
-      local p = data.market or data.min
-      if type(p) == "number" and p > 0 then return p end
-    end
-  end
-  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
-    local ok, p = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "GatherLabels", id)
-    if ok and type(p) == "number" and p > 0 then return p end
-  end
-  if TSM_API and TSM_API.GetCustomPriceValue then
-    local ok, p = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. id)
-    if ok and type(p) == "number" and p > 0 then return p end
-  end
-  if GetAuctionBuyout then
-    local ok, p = pcall(GetAuctionBuyout, id)
-    if ok and type(p) == "number" and p > 0 then return p end
-  end
-  local sell = C_Item and C_Item.GetItemInfo and select(11, C_Item.GetItemInfo(id))
-    or (GetItemInfo and select(11, GetItemInfo(id)))
-  return (type(sell) == "number" and sell > 0) and sell or 0
-end
-
 local function NodePrice(name)
-  if ns.NodePrice then return ns.NodePrice(name) or 0 end
-  return FallbackNodePrice(name)
+  return (ns.NodePrice and ns.NodePrice(name)) or 0
 end
 
 -- Highest Auction House / vendor price among enabled node names at a stop.
@@ -316,33 +363,70 @@ local function Order(stops, start)
     end
   end
 
-  local ordered, here = {}, start
-  while #left > 0 do
+  local ordered, leftCount, hx, hy = {}, #left, start.x, start.y
+  local sqrt = math.sqrt
+  while leftCount > 0 do
     local best, bestScore = 1, math.huge
-    for i, s in ipairs(left) do
-      local d = Dist(here, s)
-      local score = weights and (d / (weights[s] or 1)) or d
-      if score < bestScore then best, bestScore = i, score end
+    if weights then
+      for i = 1, leftCount do
+        local s = left[i]
+        local dx, dy = hx - s.x, hy - s.y
+        local score = sqrt(dx * dx + dy * dy) / (weights[s] or 1)
+        if score < bestScore then best, bestScore = i, score end
+      end
+    else
+      for i = 1, leftCount do
+        local s = left[i]
+        local dx, dy = hx - s.x, hy - s.y
+        local d2 = dx * dx + dy * dy
+        if d2 < bestScore then best, bestScore = i, d2 end
+      end
     end
-    here = table.remove(left, best)
-    ordered[#ordered + 1] = here
+    local picked = left[best]
+    left[best] = left[leftCount]
+    left[leftCount] = nil
+    leftCount = leftCount - 1
+    hx, hy = picked.x, picked.y
+    ordered[#ordered + 1] = picked
   end
   local n = #ordered
   if n < 4 then return ordered end
+  local ox, oy = {}, {}
+  for i = 1, n do
+    local s = ordered[i]
+    ox[i], oy[i] = s.x, s.y
+  end
   local firstIdx = weights and 2 or 1
-  for _ = 1, TWO_OPT_PASSES do
+  local maxPasses = (n > 150) and 10 or TWO_OPT_PASSES
+  for _ = 1, maxPasses do
     local improved = false
     for i = firstIdx, n - 2 do
+      local ax, ay = ox[i], oy[i]
+      local bx, by = ox[i + 1], oy[i + 1]
+      local dxab, dyab = ax - bx, ay - by
+      local dab = sqrt(dxab * dxab + dyab * dyab)
       for j = i + 2, n do
-        local a, b = ordered[i], ordered[i + 1]
-        local c, d = ordered[j], ordered[j % n + 1]
-        if d ~= a and Dist(a, c) + Dist(b, d) < Dist(a, b) + Dist(c, d) - 0.01 then
-          local lo, hi = i + 1, j
-          while lo < hi do
-            ordered[lo], ordered[hi] = ordered[hi], ordered[lo]
-            lo, hi = lo + 1, hi - 1
+        local jn = (j < n) and (j + 1) or 1
+        if jn ~= i then
+          local cx, cy = ox[j], oy[j]
+          local dx, dy = ox[jn], oy[jn]
+          local dxcd, dycd = cx - dx, cy - dy
+          local dcd = sqrt(dxcd * dxcd + dycd * dycd)
+          local dxac, dyac = ax - cx, ay - cy
+          local dxbd, dybd = bx - dx, by - dy
+          if sqrt(dxac * dxac + dyac * dyac) + sqrt(dxbd * dxbd + dybd * dybd) < dab + dcd - 0.01 then
+            local lo, hi = i + 1, j
+            while lo < hi do
+              ordered[lo], ordered[hi] = ordered[hi], ordered[lo]
+              ox[lo], ox[hi] = ox[hi], ox[lo]
+              oy[lo], oy[hi] = oy[hi], oy[lo]
+              lo, hi = lo + 1, hi - 1
+            end
+            bx, by = ox[i + 1], oy[i + 1]
+            dxab, dyab = ax - bx, ay - by
+            dab = sqrt(dxab * dxab + dyab * dyab)
+            improved = true
           end
-          improved = true
         end
       end
     end
@@ -389,7 +473,7 @@ end
 function ns.StartRoute(recalcCount)
   if ns.db and ns.db.routeEnabled == false then
     if not recalcCount then
-      ns.Print("Farming routes are disabled. Enable them in the Map tab to start a route.")
+      ns.Print("Farming routes are disabled. Enable them in the Farming Route section to start a route.")
     end
     return
   end
@@ -404,13 +488,23 @@ function ns.StartRoute(recalcCount)
   local stops = {}
   local skipCaves = ns.db and ns.db.routeSkipCaves
   local perZone = not ns.db or ns.db.routePerZone ~= false
-  for _, list in pairs(ns.db.spots[continent] or {}) do
-    for _, spot in ipairs(list) do
-      local name = ns.ShownName(spot)
-      if name and not (skipCaves and spot.cave) and InZone(continent, mapID, spot.x, spot.y, spot, perZone) then
-        stops[#stops + 1] = { x = spot.x, y = spot.y, name = name, cave = spot.cave, spot = spot }
+  local skips = 0
+  if ns.db.spots[continent] then
+    local zoneID = mapID and (ZoneForMap(mapID) or mapID) or nil
+    local zInfo = zoneID and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(zoneID)
+    local parentMapID = zInfo and zInfo.parentMapID
+    if parentMapID == 0 then parentMapID = nil end
+    local bounds = perZone and mapID and ns.ZoneWorldBounds and ns.ZoneWorldBounds(mapID)
+    ns.ForEachSpotInBounds(continent, bounds, function(spot)
+      if skipCaves and spot.cave then
+        if ns.ShownName(spot) then skips = skips + 1 end
+      else
+        local name = ns.ShownName(spot)
+        if name and InZoneFast(continent, mapID, zoneID, parentMapID, spot.x, spot.y, spot, perZone) then
+          stops[#stops + 1] = { x = spot.x, y = spot.y, name = name, cave = spot.cave, spot = spot }
+        end
       end
-    end
+    end)
   end
   if #stops < 2 then
     if not recalcCount then
@@ -431,13 +525,14 @@ function ns.StartRoute(recalcCount)
     closestNextDist = math.huge,
   }
   PointArrowAtStop()
+  local caveNote = skips > 0 and string.format(" (%d cave spot%s skipped)", skips, skips == 1 and "" or "s") or ""
   if recalcCount then
-    ns.Print(string.format("Route recalculated (+%d new spots found, now %d stops, ~%d yd).",
-      recalcCount, #stops, RouteLength(stops)))
+    ns.Print(string.format("Route recalculated (+%d new spots found, now %d stops, ~%d yd)%s.",
+      recalcCount, #stops, math.floor(RouteLength(stops) + 0.5), caveNote))
   else
     local mode = (ns.db and ns.db.routeByValue) and " (AH value priority)" or ""
-    ns.Print(string.format("Farming route%s: %d stops, about %d yards a lap. Follow the arrow; right-click to stop, Shift-click to skip.",
-      mode, #stops, RouteLength(stops)))
+    ns.Print(string.format("Farming route%s: %d stops, about %d yards a lap%s. Follow the arrow; hover for controls.",
+      mode, #stops, math.floor(RouteLength(stops) + 0.5), caveNote))
   end
   NotifyRouteChanged()
 end
@@ -480,6 +575,7 @@ function ns.ReverseRoute()
   for i = 1, n do
     if stops[i] == cur then route.index = i; break end
   end
+  route.rev = (route.rev or 0) + 1
   ResetStopTracking()
   PointArrowAtStop()
   ns.Print("Farming route reversed.")
@@ -539,8 +635,12 @@ local function CheckSkip(stop, dist)
   if not (ns.ScannerRunning and ns.ScannerRunning()) or sweeps == lastScans then return end
   lastScans = sweeps
   if dist > ns.MinimapRadius() * 0.7 then route.missing = 0 return end
-  for _, dot in ipairs(ns.liveDots or {}) do
-    if (dot.x - stop.x) ^ 2 + (dot.y - stop.y) ^ 2 < 225 then route.missing = 0 return end
+  local live = ns.liveDots
+  if live then
+    for i = 1, #live do
+      local dot = live[i]
+      if (dot.x - stop.x) ^ 2 + (dot.y - stop.y) ^ 2 < 225 then route.missing = 0 return end
+    end
   end
   route.missing = route.missing + 1
   if route.missing >= SKIP_SCANS then NextStop() end
@@ -646,6 +746,7 @@ ns.ClipSegment = Clip
 
 -- What the route was last drawn for: nothing changed, nothing to redraw.
 local drawn = {}
+local ProjectDeltaCS = ns.ProjectWorldDeltaCS
 
 local function DrawRoute(continent, px, py, facing)
   local radius = continent and ns.MinimapRadius()
@@ -653,54 +754,73 @@ local function DrawRoute(continent, px, py, facing)
   local square = GetMinimapShape and GetMinimapShape() == "SQUARE"
   local enabled = ns.db and ns.db.enabled
   local d = drawn
+  local moved = (not px) or (not d.px) or ((px - d.px) ^ 2 + (py - d.py) ^ 2 >= 0.04)
   if d.route == route and d.index == (route and route.index) and d.n == (route and #route.stops)
-      and d.continent == continent and d.px == px and d.py == py and d.facing == facing
+      and d.rev == (route and route.rev)
+      and d.continent == continent and not moved and d.facing == facing
       and d.radius == radius and d.half == half and d.square == square and d.enabled == enabled then
     return
   end
-  d.route, d.index, d.n = route, route and route.index, route and #route.stops
+  d.route, d.index, d.n, d.rev = route, route and route.index, route and #route.stops, route and route.rev
   d.continent, d.px, d.py, d.facing = continent, px, py, facing
   d.radius, d.half, d.square, d.enabled = radius, half, square, enabled
   linesUsed = 0
   if route and route.continent == continent and enabled then
     local pixelsPerYard = half / radius
     local cos, sin = math.cos(facing), math.sin(facing)
-    local n = #route.stops
-    for i = 1, n do
-      local a, b = route.stops[i], route.stops[i % n + 1]
-      local na, ea = a.x - px, py - a.y
-      local nb, eb = b.x - px, py - b.y
-      local x1, y1 = (ea * cos + na * sin) * pixelsPerYard, (na * cos - ea * sin) * pixelsPerYard
-      local x2, y2 = (eb * cos + nb * sin) * pixelsPerYard, (nb * cos - eb * sin) * pixelsPerYard
-      local cx1, cy1, cx2, cy2 = Clip(x1, y1, x2, y2, half - 2, square)
-      if cx1 then
-        local line = GetLine()
-        -- The leg you're on now is brighter.
-        local current = (i % n + 1) == route.index
-        line:SetColorTexture(1, 0.82, 0, current and 0.95 or 0.45)
-        line:SetStartPoint("CENTER", Minimap, cx1, cy1)
-        line:SetEndPoint("CENTER", Minimap, cx2, cy2)
-        line:Show()
+    local stops = route.stops
+    local n = #stops
+    if n >= 2 then
+      local first = stops[1]
+      local x1, y1 = ProjectDeltaCS(first.x - px, py - first.y, cos, sin, pixelsPerYard)
+      local fx, fy = x1, y1
+      for i = 1, n do
+        local nextIdx = (i < n) and (i + 1) or 1
+        local x2, y2
+        if nextIdx == 1 then
+          x2, y2 = fx, fy
+        else
+          local b = stops[nextIdx]
+          x2, y2 = ProjectDeltaCS(b.x - px, py - b.y, cos, sin, pixelsPerYard)
+        end
+        local cx1, cy1, cx2, cy2 = Clip(x1, y1, x2, y2, half - 2, square)
+        if cx1 then
+          local line = GetLine()
+          -- The leg you're on now is brighter.
+          local current = nextIdx == route.index
+          if line._current ~= current then
+            line._current = current
+            line:SetColorTexture(1, 0.82, 0, current and 0.95 or 0.45)
+          end
+          line:SetStartPoint("CENTER", Minimap, cx1, cy1)
+          line:SetEndPoint("CENTER", Minimap, cx2, cy2)
+          if not line:IsShown() then line:Show() end
+        end
+        x1, y1 = x2, y2
       end
     end
   end
-  for i = linesUsed + 1, #lines do lines[i]:Hide() end
+  for i = linesUsed + 1, #lines do
+    local l = lines[i]
+    if l:IsShown() then l:Hide() end
+  end
 end
 
 ---------------------------------------------------------------------------
--- Update loop
+-- Update loop (event-driven: sleeps when neither target nor route is active)
 ---------------------------------------------------------------------------
 
 local driver = CreateFrame("Frame")
-driver:SetScript("OnUpdate", function(_, elapsed)
+local driverRunning = false
+
+local function DriverOnUpdate(_, elapsed)
   wait = wait - elapsed
   if wait > 0 then return end
   wait = 0.05
   if not ns.db then return end
-  -- Nothing to point at and no route: rest.
   if not target and not route then
     if linesUsed > 0 then DrawRoute(nil) end
-    wait = 0.5
+    SyncDriver()
     return
   end
   local continent, px, py = ns.PlayerWorldPos()
@@ -714,10 +834,15 @@ driver:SetScript("OnUpdate", function(_, elapsed)
 
   if not target then return end
   if not continent or continent ~= target.continent or not facing then
-    arrow.pointer:SetAlpha(0.3)
-    arrow.lastText = nil
-    arrow.textAt = nil
-    arrow.info:SetText("No direction here")
+    if arrow._alpha ~= 0.3 then
+      arrow._alpha = 0.3
+      arrow.pointer:SetAlpha(0.3)
+    end
+    if arrow.lastText ~= "No direction here" then
+      arrow.lastText = "No direction here"
+      arrow.textAt = nil
+      arrow.info:SetText("No direction here")
+    end
     return
   end
   local north, west = target.x - px, target.y - py
@@ -735,31 +860,68 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     if CheckAutoAdvance(px, py, dist) then return end
     CheckSkip(route.stops[route.index], dist)
   end
-  arrow.pointer:SetAlpha(1)
+  if arrow._alpha ~= 1 then
+    arrow._alpha = 1
+    arrow.pointer:SetAlpha(1)
+  end
   -- Bearing like GetPlayerFacing: 0 is north, turning towards west.
-  arrow.pointer:SetRotation(math.atan2(west, north) - facing)
+  local rot = math.atan2(west, north) - facing
+  if arrow._rot ~= rot then
+    arrow._rot = rot
+    arrow.pointer:SetRotation(rot)
+  end
   -- 1.15.4: the words under the arrow only change about 4 times a second.
   local now = GetTime()
   if arrow.textAt and now - arrow.textAt < 0.25 then return end
   arrow.textAt = now
-  local text = string.format("%d yards", dist)
+  local text = string.format("%d yd", math.floor(dist + 0.5))
   -- Forever: the minimap says whether the node is above or below you.
   local live = ns.liveContinent == continent and ns.liveDots
   if live then
-    for _, dot in ipairs(live) do
+    for i = 1, #live do
+      local dot = live[i]
       if dot.level and (dot.x - target.x) ^ 2 + (dot.y - target.y) ^ 2 < 225 then
-        text = text .. (dot.level == "above" and ", above you" or ", below you")
+        text = text .. (dot.level == "above" and " (above)" or " (below)")
         break
       end
     end
   end
-  if target.cave then text = text .. ", in a cave" end
-  if route then text = text .. string.format("   stop %d of %d", route.index, #route.stops) end
+  if target.cave then text = text .. " (cave)" end
+  if route then
+    if route._remIdx ~= route.index or route._remRev ~= route.rev then
+      local rem, stops, n = 0, route.stops, #route.stops
+      for step = 0, n - 2 do
+        local a = stops[(route.index + step - 1) % n + 1]
+        local b = stops[(route.index + step) % n + 1]
+        rem = rem + Dist(a, b)
+      end
+      route._remDist = math.floor(rem + 0.5)
+      route._remIdx = route.index
+      route._remRev = route.rev
+    end
+    text = text .. string.format("  \194\183  %d/%d (~%d yd)", route.index, #route.stops, route._remDist or 0)
+  end
   if text ~= arrow.lastText then
     arrow.lastText = text
     arrow.info:SetText(text)
   end
-end)
+end
+
+SyncDriver = function()
+  if target or route then
+    if not driverRunning then
+      driverRunning = true
+      wait = 0
+      driver:SetScript("OnUpdate", DriverOnUpdate)
+    end
+  else
+    if driverRunning then
+      driverRunning = false
+      driver:SetScript("OnUpdate", nil)
+    end
+    if linesUsed > 0 then DrawRoute(nil) end
+  end
+end
 
 function GatherLabels_ToggleRoute()
   if ns.RouteActive() then ns.StopRoute() else ns.StartRoute() end

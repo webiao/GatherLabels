@@ -55,9 +55,7 @@ end
 -- Reading what the game names at a point
 ---------------------------------------------------------------------------
 
-local function IsSecret(value)
-  return issecretvalue and issecretvalue(value)
-end
+local IsSecret = ns.IsSecret
 
 -- What a name in the minimap tooltip says besides the name (measured on
 -- WoW Forever):
@@ -65,12 +63,17 @@ end
 --     node is above you (top half of the texture) or below you (bottom half);
 --   * a grey name: the node is on the other side of indoors/outdoors from
 --     you, so in a cave or building when you're outside.
+local arrowFields = {}
 local function ArrowLevel(part)
   local spec = part:match("|T([^|]*)|t")
   if not spec or not spec:find("PositionArrows", 1, true) then return end
-  local f = {}
-  for field in (spec .. ":"):gmatch("([^:]*):") do f[#f + 1] = field end
-  local height, top, bottom = tonumber(f[7]), tonumber(f[10]), tonumber(f[11])
+  local nf = 0
+  for field in (spec .. ":"):gmatch("([^:]*):") do
+    nf = nf + 1
+    arrowFields[nf] = field
+  end
+  if nf < 11 then return end
+  local height, top, bottom = tonumber(arrowFields[7]), tonumber(arrowFields[10]), tonumber(arrowFields[11])
   if not height or height <= 0 or not top or not bottom then return end
   if bottom / height <= 0.55 then return "above" end
   if top / height >= 0.45 then return "below" end
@@ -83,30 +86,36 @@ local function IsGrey(hex)
 end
 
 -- Adds every herb, ore, fishing pool or chest in the minimap's current
--- mouseover to `out`, as { name, level, other }.
--- Returns true if the client returned a secret value (blocked client).
+-- mouseover to `out`, as pooled { name, level, other } entries.
+-- Returns (true, 0) if the client returned a secret value (blocked client).
+local namesPool = {}
 local function ReadNames(out)
   local ok, data = pcall(C_TooltipInfo.GetMinimapMouseover)
-  if not ok then return false end
+  if not ok then return false, 0 end
   if IsSecret(data) then
     secretBlocked = true
-    return true
+    return true, 0
   end
-  if type(data) ~= "table" or type(data.lines) ~= "table" then return false end
-  for _, line in ipairs(data.lines) do
+  if type(data) ~= "table" or type(data.lines) ~= "table" then return false, 0 end
+  local count = 0
+  local lines = data.lines
+  for li = 1, #lines do
+    local line = lines[li]
     -- 1.15.4: test for a secret value before anything else touches it
     -- (comparing a secret value is an error).
     local text = line.leftText
     if IsSecret(text) then
       secretBlocked = true
-      return true
+      return true, 0
     end
     if type(text) ~= "string" and type(line.args) == "table" then
-      for _, arg in ipairs(line.args) do
+      local args = line.args
+      for ai = 1, #args do
+        local arg = args[ai]
         local field = arg.field
         if IsSecret(field) or IsSecret(arg.stringVal) then
           secretBlocked = true
-          return true
+          return true, 0
         end
         if field == "leftText" then text = arg.stringVal end
       end
@@ -116,17 +125,23 @@ local function ReadNames(out)
       for part in (text .. "\n"):gmatch("(.-)\n") do
         local colour = part:match("^%s*|T[^|]*|t%s*|c%x%x(%x%x%x%x%x%x)")
           or part:match("^%s*|c%x%x(%x%x%x%x%x%x)") or carried
-        for kind, hex in part:gmatch("|([cr])(%x*)") do
-          carried = kind == "c" and hex:sub(3, 8) or nil
+        if part:find("|", 1, true) then
+          for kind, hex in part:gmatch("|([cr])(%x*)") do
+            carried = kind == "c" and hex:sub(3, 8) or nil
+          end
         end
         local name = ns.Canon(ns.Clean(part))
         if ns.Category(name) then
-          out[#out + 1] = { name = name, level = ArrowLevel(part), other = IsGrey(colour) }
+          count = count + 1
+          local entry = namesPool[count]
+          if not entry then entry = {}; namesPool[count] = entry end
+          entry.name, entry.level, entry.other = name, ArrowLevel(part), IsGrey(colour)
+          out[count] = entry
         end
       end
     end
   end
-  return false
+  return false, count
 end
 
 -- The minimap as it lies this frame: where it is on screen and how its
@@ -146,56 +161,102 @@ local function Context()
 end
 
 local names = {} -- reused for every point, so asking makes no garbage
-local function AskAt(ctx, ox, oy, hits)
-  wipe(names)
-  if pcall(Minimap.UpdateMouseoverAtPoint, Minimap, (ctx.cx + ox) * ctx.scale, (ctx.cy + oy) * ctx.scale) then
-    if ReadNames(names) then return -1 end
+local hitListPool, hitPool, hitCount = {}, {}, 0
+local function ResetHits(hits)
+  for k, list in pairs(hits) do
+    for i = 1, #list do list[i] = nil end
+    hits[k] = nil
+    hitListPool[#hitListPool + 1] = list
   end
-  if #names == 0 then return 0 end
+  hitCount = 0
+end
+
+local function AskAt(ctx, ox, oy, hits)
+  local blocked, nFound = false, 0
+  if pcall(Minimap.UpdateMouseoverAtPoint, Minimap, (ctx.cx + ox) * ctx.scale, (ctx.cy + oy) * ctx.scale) then
+    blocked, nFound = ReadNames(names)
+    if blocked then return -1 end
+  end
+  if nFound == 0 then return 0 end
   local sx, sy = ox * ctx.yardsPerPixel, oy * ctx.yardsPerPixel
   local east, north = sx * ctx.cos - sy * ctx.sin, sx * ctx.sin + sy * ctx.cos
   local x, y = ctx.px + north, ctx.py - east
-  for _, found in ipairs(names) do
+  for i = 1, nFound do
+    local found = names[i]
     local name = found.name
-    hits[name] = hits[name] or {}
-    table.insert(hits[name], { x = x, y = y, r = ctx.yardsPerPixel, level = found.level, other = found.other })
+    local list = hits[name]
+    if not list then
+      list = hitListPool[#hitListPool]
+      if list then hitListPool[#hitListPool] = nil else list = {} end
+      hits[name] = list
+    end
+    hitCount = hitCount + 1
+    local pt = hitPool[hitCount]
+    if not pt then pt = {}; hitPool[hitCount] = pt end
+    pt.x, pt.y, pt.r, pt.level, pt.other = x, y, ctx.yardsPerPixel, found.level, found.other
+    list[#list + 1] = pt
   end
-  return #names
+  return nFound
 end
 
 -- Points to ask, as pixel offsets from the minimap's centre.
 local gridCache = {}
+local lastGridHalf, lastGridStep, lastGridSquare, lastGridPoints
 local function Grid(step)
   local half = math.floor(Minimap:GetWidth() / 2)
   local square = GetMinimapShape and GetMinimapShape() == "SQUARE"
-  local key = half .. ":" .. step .. ":" .. tostring(square)
-  if gridCache[key] then return gridCache[key] end
-  local points = {}
-  for ox = -half + step / 2, half, step do
-    for oy = -half + step / 2, half, step do
-      if square or ox * ox + oy * oy <= (half - 1) ^ 2 then
-        points[#points + 1] = { ox, oy }
+  if half == lastGridHalf and step == lastGridStep and square == lastGridSquare and lastGridPoints then
+    return lastGridPoints
+  end
+  local key = half .. ":" .. step .. ":" .. (square and "1" or "0")
+  local points = gridCache[key]
+  if not points then
+    points = {}
+    for ox = -half + step / 2, half, step do
+      for oy = -half + step / 2, half, step do
+        if square or ox * ox + oy * oy <= (half - 1) ^ 2 then
+          points[#points + 1] = { ox, oy }
+        end
       end
     end
+    gridCache[key] = points
   end
-  gridCache[key] = points
+  lastGridHalf, lastGridStep, lastGridSquare, lastGridPoints = half, step, square, points
   return points
 end
 
 -- Hits of one name next to each other are one dot; its place is their middle.
+-- Double-buffered dot/spot/group pools prevent per-sweep table allocations.
+local dotsBuf = { {}, {} }
+local dotsPool = { {}, {} }
+local dotsSlot = 1
+local groupScratch, groupPool = {}, {}
+
 local function Dots(hits, step, indoors)
-  local dots = {}
+  local slot = dotsSlot
+  dotsSlot = (slot == 1) and 2 or 1
+  local dots = dotsBuf[slot]
+  local dpool = dotsPool[slot]
+  local nd = 0
+  local reachBase = step * 2.5
   for name, list in pairs(hits) do
-    local groups = {}
-    for _, hit in ipairs(list) do
-      local reach = hit.r * step * 2.5
+    local ng = 0
+    for hi = 1, #list do
+      local hit = list[hi]
+      local reach = hit.r * reachBase
+      local reachSq = reach * reach
       local found
-      for _, g in ipairs(groups) do
-        if (g.x - hit.x) ^ 2 + (g.y - hit.y) ^ 2 <= reach * reach then found = g break end
+      for gi = 1, ng do
+        local g = groupScratch[gi]
+        local dx, dy = g.x - hit.x, g.y - hit.y
+        if dx * dx + dy * dy <= reachSq then found = g break end
       end
       if not found then
-        found = { x = hit.x, y = hit.y, n = 0, above = 0, below = 0, other = 0 }
-        groups[#groups + 1] = found
+        ng = ng + 1
+        found = groupPool[ng]
+        if not found then found = {}; groupPool[ng] = found end
+        found.x, found.y, found.n, found.above, found.below, found.other = hit.x, hit.y, 0, 0, 0, 0
+        groupScratch[ng] = found
       end
       found.n = found.n + 1
       found.x = found.x + (hit.x - found.x) / found.n
@@ -203,14 +264,27 @@ local function Dots(hits, step, indoors)
       if hit.level then found[hit.level] = found[hit.level] + 1 end
       if hit.other then found.other = found.other + 1 end
     end
-    for _, g in ipairs(groups) do
+    for gi = 1, ng do
+      local g = groupScratch[gi]
       local level = (g.above * 2 > g.n and "above") or (g.below * 2 > g.n and "below") or nil
       -- Grey means the other side of indoors/outdoors from where you are.
       local cave = (g.other * 2 > g.n) ~= (indoors and true or false)
-      dots[#dots + 1] = { name = name, x = g.x, y = g.y, level = level, cave = cave,
-        spot = { n = { [name] = 1 }, last = name, cave = cave or nil } }
+      nd = nd + 1
+      local d = dpool[nd]
+      if not d then
+        d = { spot = { n = {} } }
+        dpool[nd] = d
+      end
+      d.name, d.x, d.y, d.level, d.cave = name, g.x, g.y, level, cave
+      local sp = d.spot
+      wipe(sp.n)
+      sp.n[name] = 1
+      sp.last = name
+      sp.cave = cave or nil
+      dots[nd] = d
     end
   end
+  for i = nd + 1, #dots do dots[i] = nil end
   return dots
 end
 
@@ -323,7 +397,7 @@ local function UpdateTracking()
   if not findSpellNames then
     findSpellNames = {}
     for id, kind in pairs(FIND_SPELLS) do
-      local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
+      local name = ns.GetSpellName and ns.GetSpellName(id)
       if name then findSpellNames[name] = kind end
     end
   end
@@ -336,10 +410,21 @@ local function UpdateTracking()
   end
   if ns.RefreshPins then ns.RefreshPins() end
 end
+local Abort
 driver:RegisterEvent("MINIMAP_UPDATE_TRACKING")
 driver:RegisterEvent("PLAYER_ENTERING_WORLD")
 driver:RegisterEvent("PLAYER_LOGIN")
-driver:SetScript("OnEvent", function()
+driver:RegisterEvent("PLAYER_REGEN_DISABLED")
+driver:RegisterEvent("PLAYER_REGEN_ENABLED")
+driver:SetScript("OnEvent", function(_, event)
+  if event == "PLAYER_REGEN_DISABLED" then
+    if sweep then Abort() end
+    driver:SetScript("OnUpdate", nil)
+    return
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    if ns.SyncScanner then ns.SyncScanner() end
+    return
+  end
   UpdateTracking()
   if ns.SyncScanner then ns.SyncScanner() end
 end)
@@ -388,12 +473,13 @@ local function Finish(continent)
     rest = baseRest
   end
   -- An empty sweep still redraws: saved spots with no dot now hide (1.13.1).
-  if (prevCount > 0 or #dots > 0 or emptySweeps <= 1 or firstSeen) and ns.RefreshPins then
-    ns.RefreshPins()
+  if prevCount > 0 or #dots > 0 or emptySweeps <= 1 or firstSeen then
+    if ns.RefreshPins then ns.RefreshPins() end
+    if ns.RefreshHud then ns.RefreshHud() end
   end
 end
 
-local function Abort()
+Abort = function()
   PutBack()
   sweep = nil
   rest = REST
@@ -411,7 +497,7 @@ local function MouseOnWindow()
   elseif GetMouseFocus then
     f = GetMouseFocus()
   end
-  if f == nil or f == WorldFrame or (issecretvalue and issecretvalue(f)) then return false end
+  if f == nil or f == WorldFrame or IsSecret(f) then return false end
   local p = f
   for _ = 1, 6 do
     if p == Minimap then return false end
@@ -453,7 +539,7 @@ local function Step(elapsed)
     rest = rest - elapsed
     if rest > 0 then return end
     local step = STEPS[ns.db.scanDetail] or STEPS[2]
-    for k in pairs(sweepState.hits) do sweepState.hits[k] = nil end
+    ResetHits(sweepState.hits)
     sweepState.points = Grid(step)
     sweepState.index = 1
     sweepState.step = step
@@ -501,20 +587,26 @@ end
 
 -- 1.15.4: an error in a scan never leaves the minimap moved or see-through.
 local function OnUpdate(_, elapsed)
+  if not sweep then
+    rest = rest - elapsed
+    if rest > 0 then return end
+    elapsed = 0
+  end
   local ok = pcall(Step, elapsed)
   if not ok then Abort() end
 end
 
 function ns.SyncScanner()
   if not available then return end
-  if ns.ScannerRunning() then
+  if ns.ScannerRunning() and tracking and not (InCombatLockdown and InCombatLockdown()) then
     driver:SetScript("OnUpdate", OnUpdate)
   else
     driver:SetScript("OnUpdate", nil)
     if sweep then Abort() end
-    if ns.liveDots then
+    if ns.liveDots and (not ns.ScannerRunning() or not tracking) then
       ns.liveDots = nil
       if ns.RefreshPins then ns.RefreshPins() end
+      if ns.RefreshHud then ns.RefreshHud() end
     end
   end
 end

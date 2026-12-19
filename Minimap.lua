@@ -9,9 +9,23 @@ local button
 
 local function UpdatePosition()
   local angle = math.rad(GatherLabelsDB.minimapAngle or 200)
-  local radius = Minimap:GetWidth() / 2 + 5
+  local radius = (Minimap:GetWidth() / 2) + 5
+  local dx, dy = math.cos(angle) * radius, math.sin(angle) * radius
+  if GetMinimapShape and GetMinimapShape() == "SQUARE" then
+    local m = math.max(math.abs(dx), math.abs(dy))
+    if m > 0 then
+      dx, dy = dx / m * radius, dy / m * radius
+    end
+  end
   button:ClearAllPoints()
-  button:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+  button:SetPoint("CENTER", Minimap, "CENTER", dx, dy)
+end
+
+function ns.RefreshMinimapButton()
+  if not button or not button.icon then return end
+  local on = not ns.db or ns.db.enabled ~= false
+  if button.icon.SetDesaturated then button.icon:SetDesaturated(not on) end
+  button.icon:SetAlpha(on and 1 or 0.6)
 end
 
 local function OnClick(_, mouseButton)
@@ -27,21 +41,36 @@ local function OnClick(_, mouseButton)
   end
 end
 
+local tooltipParts = {}
 local function AppendResourceList(prefix, names)
   if not names or #names == 0 then return end
-  local parts = {}
-  for i = 1, #names do
-    local n = names[i]
-    local need, have, color = ns.SkillInfo and ns.SkillInfo(n)
+  local n = #names
+  for i = 1, n do
+    local name = names[i]
+    local need, have, color = ns.SkillInfo and ns.SkillInfo(name)
     if need then
-      local colored = have and ("|cff" .. color .. n .. "|r") or n
-      parts[i] = colored .. " |cffaaaaaa(" .. need .. ")|r"
+      local colored = have and ("|cff" .. color .. name .. "|r") or name
+      tooltipParts[i] = colored .. " |cffaaaaaa(" .. need .. ")|r"
     else
-      parts[i] = n
+      tooltipParts[i] = name
     end
   end
-  GameTooltip:AddLine(prefix .. table.concat(parts, ", "), 0.82, 0.82, 0.82, true)
+  GameTooltip:AddLine(prefix .. table.concat(tooltipParts, ", ", 1, n), 0.82, 0.82, 0.82, true)
 end
+
+local function DragOnUpdate()
+  local mx, my = Minimap:GetCenter()
+  local px, py = GetCursorPosition()
+  local scale = Minimap:GetEffectiveScale()
+  GatherLabelsDB.minimapAngle = math.deg(math.atan2(py / scale - my, px / scale - mx))
+  UpdatePosition()
+  ns.RefreshMinimapButton()
+  if Minimap and Minimap.HookScript then
+    pcall(Minimap.HookScript, Minimap, "OnSizeChanged", UpdatePosition)
+  end
+end
+
+local fishParts = {}
 
 local function Build()
   button = CreateFrame("Button", "GatherLabelsMinimapButton", Minimap)
@@ -62,6 +91,7 @@ local function Build()
   icon:SetTexture(ICON)
   icon:SetTexCoord(0.05, 0.95, 0.05, 0.95)
   icon:SetPoint("TOPLEFT", 7, -6)
+  button.icon = icon
 
   local border = button:CreateTexture(nil, "OVERLAY")
   border:SetSize(53, 53)
@@ -77,7 +107,11 @@ local function Build()
       { "Ctrl-click", "Farm HUD on or off" },
       { "Drag", "Move this button" },
     })
-    local mapID = (ns.ZoneMap and ns.ZoneMap()) or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+    local iconsTxt = (ns.db and ns.db.enabled) and "|cff40e040ON|r" or "|cffff6060OFF|r"
+    local hudTxt = (ns.db and ns.db.hudEnabled) and "|cff40e040ON|r" or "|cffaaaaaaOFF|r"
+    local routeTxt = (ns.RouteActive and ns.RouteActive()) and "|cffffd100ON|r" or "|cffaaaaaaOFF|r"
+    GameTooltip:AddLine("Icons: " .. iconsTxt .. "  \194\183  HUD: " .. hudTxt .. "  \194\183  Route: " .. routeTxt, 0.85, 0.85, 0.85)
+    local mapID = ns.ZoneMap and ns.ZoneMap()
     local z = mapID and ns.ZONE_DATA and ns.ZONE_DATA[mapID]
     if z then
       local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
@@ -86,10 +120,11 @@ local function Build()
       GameTooltip:AddLine(zoneName and ("In this zone (" .. zoneName .. "):") or "In this zone:", 1, 0.82, 0)
       AppendResourceList("|cffffd100Herbs:|r ", z.herbs)
       AppendResourceList("|cffffd100Ore:|r ", z.ores)
-      local fishParts = {}
+      local nf = 0
       if z.pools then
         for i = 1, #z.pools do
-          fishParts[#fishParts + 1] = "|cff70c8e0" .. z.pools[i] .. "|r"
+          nf = nf + 1
+          fishParts[nf] = "|cff70c8e0" .. z.pools[i] .. "|r"
         end
       end
       if z.fish then
@@ -97,17 +132,25 @@ local function Build()
         local shown = math.min(#z.fish, maxFish)
         for i = 1, shown do
           local f = z.fish[i]
-          local fname = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(f[2]))
-            or (GetItemInfo and GetItemInfo(f[2]))
-            or f[1]
-          fishParts[#fishParts + 1] = fname
+          local fname = (ns.GetItemName and ns.GetItemName(f[2])) or f[1]
+          nf = nf + 1
+          fishParts[nf] = fname
         end
         if #z.fish > maxFish then
-          fishParts[#fishParts + 1] = "|cffaaaaaa+" .. (#z.fish - maxFish) .. " more|r"
+          nf = nf + 1
+          fishParts[nf] = "|cffaaaaaa+" .. (#z.fish - maxFish) .. " more (see Zone Guide)|r"
         end
       end
-      if #fishParts > 0 then
-        GameTooltip:AddLine("|cffffd100Fish:|r " .. table.concat(fishParts, ", "), 0.82, 0.82, 0.82, true)
+      if nf > 0 then
+        GameTooltip:AddLine("|cffffd100Fish:|r " .. table.concat(fishParts, ", ", 1, nf), 0.82, 0.82, 0.82, true)
+      end
+      if ns.FishingSkillInfo then
+        local need, have, color, skillName = ns.FishingSkillInfo()
+        if need then
+          local fishLine = "|cffffd100" .. (skillName or "Fishing") .. ":|r |cff" .. color .. need .. "|r"
+          if have then fishLine = fishLine .. " |cffaaaaaa(you have " .. have .. ")|r" end
+          GameTooltip:AddLine(fishLine, 0.82, 0.82, 0.82)
+        end
       end
       GameTooltip:Show()
     end
@@ -116,17 +159,15 @@ local function Build()
 
   button:SetScript("OnDragStart", function(self)
     GameTooltip:Hide()
-    self:SetScript("OnUpdate", function()
-      local mx, my = Minimap:GetCenter()
-      local px, py = GetCursorPosition()
-      local scale = Minimap:GetEffectiveScale()
-      GatherLabelsDB.minimapAngle = math.deg(math.atan2(py / scale - my, px / scale - mx))
-      UpdatePosition()
-    end)
+    self:SetScript("OnUpdate", DragOnUpdate)
   end)
   button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
 
   UpdatePosition()
+  ns.RefreshMinimapButton()
+  if Minimap and Minimap.HookScript then
+    pcall(Minimap.HookScript, Minimap, "OnSizeChanged", UpdatePosition)
+  end
 end
 
 function ns.SetMinimapShown(on)
