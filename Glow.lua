@@ -22,9 +22,9 @@ local SOFT = "softinteract"
 -- 1.9.1: our own high-resolution pictures (Media folder), so the light
 -- stays smooth and sharp at any size instead of the game's small blurry
 -- ones. White light; the colour comes from the node's kind.
-local MEDIA = "Interface\\AddOns\\GatherLabels\\Media\\"
-local GLOW = MEDIA .. "Glow"   -- soft round light (256 px)
-local RING = MEDIA .. "Ring"   -- thin crisp ring with a soft bloom (512 px)
+local MEDIA = ns.MEDIA
+local GLOW = ns.GLOW_TEX   -- soft round light (256 px)
+local RING = ns.RING_TEX   -- thin crisp ring with a soft bloom (512 px)
 local STAR = MEDIA .. "Star"   -- four sharp points and a hot core (256 px)
 local RAYS = MEDIA .. "Rays"   -- many thin rays (512 px)
 local BEAM = MEDIA .. "Beam"   -- column of light, bright at the base (128x512)
@@ -43,8 +43,7 @@ local BOLT = MEDIA .. "Bolt"      -- 256x128
 local BOBBER = 35591 -- the fishing bobber object
 
 local random = math.random
-
-local function Secret(v) return issecretvalue and issecretvalue(v) end
+local Secret = ns.IsSecret
 
 -- One readable value from a game call, or nil.
 local function Read(f, ...)
@@ -90,13 +89,23 @@ end
 -- Another addon that draws the same kind of glow: two would fight over the
 -- game's settings and light everything twice, so Gather Labels steps aside.
 local OTHERS = { "Lueur", "LueurStill", "QuestGlint" }
+local glowBlockedCache = nil -- false when checked & none loaded, string when blocked
 function ns.GlowBlockedBy()
+  if glowBlockedCache ~= nil then return glowBlockedCache ~= false and glowBlockedCache or nil end
   local loaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
-  if not loaded then return nil end
-  for _, name in ipairs(OTHERS) do
-    local ok, on = pcall(loaded, name)
-    if ok and on == true then return name end
+  if not loaded then
+    glowBlockedCache = false
+    return nil
   end
+  for i = 1, #OTHERS do
+    local name = OTHERS[i]
+    local ok, on = pcall(loaded, name)
+    if ok and on == true then
+      glowBlockedCache = name
+      return name
+    end
+  end
+  glowBlockedCache = false
   return nil
 end
 
@@ -1051,7 +1060,7 @@ local function Fishing()
   local ok, name, _, _, _, _, _, _, spellID = pcall(UnitChannelInfo, "player")
   if not ok or Secret(name) then return false end
   if not Secret(spellID) and FISHING[spellID] then return true end
-  local fishing = GetSpellInfo and Read(GetSpellInfo, 7620) or (C_Spell and C_Spell.GetSpellName and Read(C_Spell.GetSpellName, 7620))
+  local fishing = ns.GetSpellName and Read(ns.GetSpellName, 7620)
   return name ~= nil and name == fishing
 end
 
@@ -1204,10 +1213,13 @@ local function Classify(guid)
   TryClassifyCreature("target", nil)
 end
 
-local function ReadState()
+local function ReadState(cachedUnable)
   if target.low then return "locked" end
   local unit = target.unit or SOFT
-  local _, unable = ReadCursor(unit)
+  local unable = cachedUnable
+  if unable == nil then
+    _, unable = ReadCursor(unit)
+  end
   local inRange = UnitIsInInteractRange and Read(UnitIsInInteractRange, unit)
   if inRange == nil and unit == "target" and CheckInteractDistance then
     inRange = Read(CheckInteractDistance, unit, 3)
@@ -1239,34 +1251,38 @@ local function ResolveTargetSkill(canon)
   end
 end
 
+local labelLines = {}
 local function SetLabel()
   local db = ns.db
   local name = target.name
   if not db or type(name) ~= "string" then
-    glow.label:SetText("")
-    glow.label:Hide()
+    if glow._labelText ~= "" then
+      glow._labelText = ""
+      glow.label:SetText("")
+      glow.label:Hide()
+    end
     return
   end
   local canon = target.canon or ns.Canon(name)
   local need, _, color, skill, _, isLocked = ResolveTargetSkill(canon)
 
-  local lines = {}
+  local nl = 0
   if db.glowName then
-    if color then
-      lines[#lines + 1] = "|cff" .. color .. name .. "|r"
-    else
-      lines[#lines + 1] = name
-    end
+    nl = nl + 1
+    labelLines[nl] = color and ("|cff" .. color .. name .. "|r") or name
   end
   if db.glowSkill then
     if need and skill then
       local hex = (target.low and "ff2020") or color or "ffd100"
-      lines[#lines + 1] = "|cff" .. hex .. tostring(skill) .. " " .. tostring(need) .. "|r"
+      nl = nl + 1
+      labelLines[nl] = "|cff" .. hex .. tostring(skill) .. " " .. tostring(need) .. "|r"
     elseif isLocked then
-      lines[#lines + 1] = "|cffff2020" .. (type(LOCKED) == "string" and LOCKED or "Locked") .. "|r"
+      nl = nl + 1
+      labelLines[nl] = "|cffff2020" .. (type(LOCKED) == "string" and LOCKED or "Locked") .. "|r"
     end
   elseif target.low and need and skill then
-    lines[#lines + 1] = "|cffff2020" .. tostring(skill) .. " " .. tostring(need) .. "|r"
+    nl = nl + 1
+    labelLines[nl] = "|cffff2020" .. tostring(skill) .. " " .. tostring(need) .. "|r"
   end
   if db.showValue and target.kind ~= "bobber" and ns.Money then
     local price, isAH
@@ -1276,12 +1292,16 @@ local function SetLabel()
       price, isAH = ns.NodePrice(canon)
     end
     if isAH and price and price > 0 then
-      lines[#lines + 1] = ns.Money(price, true)
+      nl = nl + 1
+      labelLines[nl] = ns.Money(price, true)
     end
   end
-  local text = table.concat(lines, "\n")
-  glow.label:SetText(text)
-  glow.label:SetShown(text ~= "")
+  local text = nl > 0 and table.concat(labelLines, "\n", 1, nl) or ""
+  if glow._labelText ~= text then
+    glow._labelText = text
+    glow.label:SetText(text)
+    glow.label:SetShown(text ~= "")
+  end
 end
 
 local function Hide()
@@ -1330,10 +1350,23 @@ local function Show(plate, state)
 end
 
 local ticker = CreateFrame("Frame")
-local acc = 0
-local Refresh, ShowPool
+local acc, tickerRunning = 0, false
+local Refresh, ShowPool, Tick
 
-local function Tick(_, elapsed)
+local function SetTickerRunning(on)
+  if on then
+    if not tickerRunning then
+      tickerRunning = true
+      acc = 0
+      ticker:SetScript("OnUpdate", Tick)
+    end
+  elseif tickerRunning then
+    tickerRunning = false
+    ticker:SetScript("OnUpdate", nil)
+  end
+end
+
+function Tick(_, elapsed)
   acc = acc + elapsed
   if acc < 0.16 then return end
   acc = 0
@@ -1346,37 +1379,39 @@ function Refresh()
   if preview then return end
   if not target.kind or not Allowed() then
     Hide()
-    ticker:SetScript("OnUpdate", nil)
+    SetTickerRunning(false)
     if not target.kind then ShowPool() end
     return
   end
+  local cachedUnable
   if target.isCreature then
     local unit = target.unit or SOFT
     if not IsDeadCreature(unit, Read(UnitGUID, unit)) then
       target.kind, target.isCreature = nil, false
       Hide()
       ApplyCVars()
-      ticker:SetScript("OnUpdate", nil)
+      SetTickerRunning(false)
       return
     end
-    local cursorKind = ReadCursor(unit)
+    local cursorKind, unable = ReadCursor(unit)
+    cachedUnable = unable
     local stillValid = (cursorKind == target.kind)
       or (cursorKind == nil and target.kind == "skin" and ns.ReadTooltipSkinInfo and ns.ReadTooltipSkinInfo(unit) == true)
     if not stillValid then
       target.kind, target.isCreature = nil, false
       Hide()
       ApplyCVars()
-      ticker:SetScript("OnUpdate", nil)
+      SetTickerRunning(false)
       return
     end
   end
-  ticker:SetScript("OnUpdate", Tick)
+  SetTickerRunning(true)
   local plate = SoftPlate()
   if not plate then
     Hide()
     return
   end
-  Show(plate, ReadState())
+  Show(plate, ReadState(cachedUnable))
 end
 
 ------------------------------------------------------------------------
@@ -1406,7 +1441,11 @@ function ShowPool()
   end
   Tint(COLOR.fish)
   UpdateActionIcon("fish", false)
-  glow:SetAlpha((poolAt.dim and STATE_ALPHA.far or 1) * (tonumber(db.glowBright) or 85) / 100)
+  local alpha = (poolAt.dim and STATE_ALPHA.far or 1) * (tonumber(db.glowBright) or 85) / 100
+  if glow._alpha ~= alpha then
+    glow._alpha = alpha
+    glow:SetAlpha(alpha)
+  end
   if fresh then
     Look()
     SetLabel()
@@ -1557,23 +1596,47 @@ local function ReadPlateUnitToken(plate)
 end
 
 local events = CreateFrame("Frame")
+events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("VARIABLES_LOADED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_LOGOUT")
 events:RegisterEvent("PLAYER_SOFT_INTERACT_CHANGED")
 events:RegisterEvent("PLAYER_TARGET_CHANGED")
 events:RegisterEvent("LOOT_CLOSED")
-pcall(events.RegisterEvent, events, "UNIT_DYNAMIC_FLAGS")
-pcall(events.RegisterEvent, events, "UNIT_FLAGS")
+if not pcall(events.RegisterUnitEvent, events, "UNIT_DYNAMIC_FLAGS", "target", SOFT) then
+  pcall(events.RegisterEvent, events, "UNIT_DYNAMIC_FLAGS")
+end
+if not pcall(events.RegisterUnitEvent, events, "UNIT_FLAGS", "target", SOFT) then
+  pcall(events.RegisterEvent, events, "UNIT_FLAGS")
+end
 events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 events:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("CVAR_UPDATE")
 events:RegisterEvent("SKILL_LINES_CHANGED")
+
+local function SetCombatDynamicEvents(paused)
+  if paused then
+    pcall(events.UnregisterEvent, events, "UNIT_DYNAMIC_FLAGS")
+    pcall(events.UnregisterEvent, events, "UNIT_FLAGS")
+  else
+    if not pcall(events.RegisterUnitEvent, events, "UNIT_DYNAMIC_FLAGS", "target", SOFT) then
+      pcall(events.RegisterEvent, events, "UNIT_DYNAMIC_FLAGS")
+    end
+    if not pcall(events.RegisterUnitEvent, events, "UNIT_FLAGS", "target", SOFT) then
+      pcall(events.RegisterEvent, events, "UNIT_FLAGS")
+    end
+  end
+end
+
 local reapply = false
 local lootRecheck = false
 events:SetScript("OnEvent", function(_, event, a, b)
+  if event == "ADDON_LOADED" then
+    glowBlockedCache = nil
+    return
+  end
   if not ns.db then return end
   if event == "PLAYER_SOFT_INTERACT_CHANGED" then
     NewTarget(b)
@@ -1582,7 +1645,7 @@ events:SetScript("OnEvent", function(_, event, a, b)
       NewTarget(nil)
     end
   elseif event == "UNIT_DYNAMIC_FLAGS" or event == "UNIT_FLAGS" then
-    if (a == SOFT or a == "target") and (target.isCreature or not target.kind) then
+    if not Secret(a) and (a == SOFT or a == "target") and (target.isCreature or not target.kind) then
       NewTarget(nil)
     end
   elseif event == "LOOT_CLOSED" then
@@ -1610,16 +1673,18 @@ events:SetScript("OnEvent", function(_, event, a, b)
     -- That plate may be handed to something else now.
     if target.plate and not preview then
       local ok, token = pcall(ReadPlateUnitToken, target.plate)
-      if not ok or token == a then
+      if not ok or Secret(token) or Secret(a) or token == a then
         Hide()
         Refresh()
       end
     end
   elseif event == "PLAYER_REGEN_DISABLED" then
     inCombat = true
+    if ns.db.glowCombat then SetCombatDynamicEvents(true) end
     Refresh()
   elseif event == "PLAYER_REGEN_ENABLED" then
     inCombat = false
+    SetCombatDynamicEvents(false)
     if waitingForCombat then
       waitingForCombat = false
       ApplyCVars()
